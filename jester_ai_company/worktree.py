@@ -14,8 +14,10 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .execution_grant import (
@@ -377,9 +379,16 @@ class WorktreeSession:
         )
 
     def remove(self) -> None:
-        """Safely remove the worktree from Git and disk."""
+        """Safely remove the worktree from Git and disk with Windows WinError 32 retry/backoff (Stage 2 DEF-025)."""
         if self._is_cleaned_up:
             return
+
+        def _force_unlink_handler(func: Any, path_str: str, _exc_info: Any) -> None:
+            try:
+                os.chmod(path_str, stat.S_IWRITE | stat.S_IREAD)
+                func(path_str)
+            except Exception:
+                pass
 
         try:
             # 0. Safely remove any junctions or symlinks inside the worktree before deleting
@@ -398,20 +407,41 @@ class WorktreeSession:
                         except Exception:
                             pass
 
-            # 1. Ask git to remove worktree
-            exit_code, _, stderr = run_git(
-                ["worktree", "remove", "--force", str(self.worktree_path)],
-                cwd=self.manager.repo_root,
-            )
-            if exit_code != 0:
-                logger.warning("git worktree remove reported: %s", stderr.strip())
+            # 1. Ask git to remove worktree with bounded backoff for transient Windows file locks
+            backoff_delays = (0.15, 0.3, 0.6, 1.0)
+            last_stderr = ""
+            removed_by_git = False
+            for attempt in range(len(backoff_delays) + 1):
+                exit_code, _, stderr = run_git(
+                    ["worktree", "remove", "--force", str(self.worktree_path)],
+                    cwd=self.manager.repo_root,
+                )
+                if exit_code == 0 or not self.worktree_path.exists():
+                    removed_by_git = True
+                    break
+                last_stderr = stderr.strip()
+                if attempt < len(backoff_delays):
+                    time.sleep(backoff_delays[attempt])
+
+            if not removed_by_git and last_stderr:
+                logger.warning("git worktree remove reported after retries: %s", last_stderr)
 
             # 2. Prune git worktree records
             run_git(["worktree", "prune"], cwd=self.manager.repo_root)
 
-            # 3. Ensure disk folder is wiped if git didn't remove it completely
+            # 3. Ensure disk folder is wiped with read-only chmod & retry backoff on Windows WinError 32
             if self.worktree_path.exists():
-                shutil.rmtree(self.worktree_path, ignore_errors=True)
+                for attempt in range(5):
+                    try:
+                        shutil.rmtree(self.worktree_path, onerror=_force_unlink_handler)
+                    except OSError as exc:
+                        logger.debug("rmtree retry %s for '%s': %s", attempt + 1, self.worktree_path, exc)
+                    if not self.worktree_path.exists():
+                        break
+                    if attempt < 4:
+                        time.sleep(0.15 * (2 ** attempt))
+                # Final prune after manual disk removal so git metadata stays clean
+                run_git(["worktree", "prune"], cwd=self.manager.repo_root)
         finally:
             self._is_cleaned_up = True
             self.audit.cleaned_up = True

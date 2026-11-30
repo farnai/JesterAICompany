@@ -42,6 +42,9 @@ export default function App() {
     rejectRun,
     applyRun,
     submitClarification,
+    approveDesign,
+    rejectDesign,
+    cancelRun,
     sendChat,
     executeTask,
     remediateTask,
@@ -162,6 +165,7 @@ export default function App() {
                 activeProject={activeProject}
                 activeTask={activeTask}
                 onOpenApproval={() => setIsApprovalModalOpen(true)}
+                onCancelRun={(runId) => cancelRun(runId)}
               />
 
               {viewMode === 'flow' ? (
@@ -175,6 +179,14 @@ export default function App() {
                     onOpenApproval={() => setIsApprovalModalOpen(true)}
                     onSubmitClarification={(response) =>
                       activeCompanyRun ? submitClarification(activeCompanyRun.run_id, response) : undefined
+                    }
+                    onApproveDesign={(conceptId, notes) =>
+                      activeCompanyRun ? approveDesign(activeCompanyRun.run_id, conceptId, notes) : undefined
+                    }
+                    onRejectDesign={(reason, requestRevisions) =>
+                      activeCompanyRun
+                        ? rejectDesign(activeCompanyRun.run_id, reason, requestRevisions)
+                        : undefined
                     }
                     activeTask={activeTask}
                     taskRuns={runs}

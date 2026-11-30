@@ -15,19 +15,95 @@ Architecture:
     AgentExecutionResult (structured output, exit code, duration, logs)
 """
 
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 import logging
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, Iterator, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
 from .registry import RECOGNIZED_AGENTS
+
+# Per-run active subprocess registry for deterministic cancellation (Stage 2 DEF-016)
+_ACTIVE_SUBPROCESSES_LOCK = threading.RLock()
+_ACTIVE_SUBPROCESSES_BY_RUN: Dict[str, Set[subprocess.Popen]] = {}
+_CANCELLED_RUNTIME_RUNS: Set[str] = set()
+_RUNTIME_RUN_CONTEXT = threading.local()
+
+
+@contextmanager
+def bind_runtime_run_context(run_id: Optional[str]) -> Iterator[None]:
+    """Bind current thread to a CompanyRun ID so child subprocesses can be cancelled deterministically."""
+    prev = getattr(_RUNTIME_RUN_CONTEXT, "run_id", None)
+    _RUNTIME_RUN_CONTEXT.run_id = run_id
+    try:
+        yield
+    finally:
+        _RUNTIME_RUN_CONTEXT.run_id = prev
+
+
+def get_current_runtime_run_id() -> Optional[str]:
+    """Return the bound CompanyRun ID for the current worker thread, if any."""
+    return getattr(_RUNTIME_RUN_CONTEXT, "run_id", None)
+
+
+def is_runtime_run_cancelled(run_id: Optional[str]) -> bool:
+    """Return True if the specified run_id has been marked cancelled."""
+    if not run_id:
+        return False
+    with _ACTIVE_SUBPROCESSES_LOCK:
+        return run_id in _CANCELLED_RUNTIME_RUNS
+
+
+def clear_runtime_run_cancellation(run_id: str) -> None:
+    """Clear cancellation marker for a run_id (used primarily in tests)."""
+    with _ACTIVE_SUBPROCESSES_LOCK:
+        _CANCELLED_RUNTIME_RUNS.discard(run_id)
+
+
+def _register_active_subprocess(run_id: Optional[str], proc: subprocess.Popen) -> None:
+    if not run_id:
+        return
+    with _ACTIVE_SUBPROCESSES_LOCK:
+        _ACTIVE_SUBPROCESSES_BY_RUN.setdefault(run_id, set()).add(proc)
+
+
+def _unregister_active_subprocess(run_id: Optional[str], proc: subprocess.Popen) -> None:
+    if not run_id:
+        return
+    with _ACTIVE_SUBPROCESSES_LOCK:
+        procs = _ACTIVE_SUBPROCESSES_BY_RUN.get(run_id)
+        if procs is not None:
+            procs.discard(proc)
+            if not procs:
+                _ACTIVE_SUBPROCESSES_BY_RUN.pop(run_id, None)
+
+
+def cancel_subprocesses_for_run(run_id: str) -> int:
+    """Mark a CompanyRun as cancelled and terminate all active child subprocess trees."""
+    if not run_id:
+        return 0
+    with _ACTIVE_SUBPROCESSES_LOCK:
+        _CANCELLED_RUNTIME_RUNS.add(run_id)
+        procs = list(_ACTIVE_SUBPROCESSES_BY_RUN.get(run_id, set()))
+    killed = 0
+    for proc in procs:
+        try:
+            pid = getattr(proc, "pid", None)
+            if pid and proc.poll() is None:
+                kill_process_tree(pid)
+                killed += 1
+        except Exception as exc:
+            logger.warning("Failed to cancel subprocess for run '%s': %s", run_id, exc)
+    return killed
 
 
 class AntigravityRuntimeError(Exception):
@@ -40,29 +116,50 @@ class InvalidAgentError(AntigravityRuntimeError, ValueError):
     pass
 
 
-def kill_process_tree(pid: int) -> None:
-    """Safely terminate a process and all of its child processes across platforms."""
+def kill_process_tree(pid: int) -> bool:
+    """Safely terminate a process and all of its child processes across platforms (Stage 2 DEF-025).
+
+    Returns True if the process tree was terminated or had already exited, False otherwise.
+    """
     if not pid or pid <= 0:
-        return
+        return True
     try:
         if sys.platform == "win32":
-            subprocess.run(
+            res = subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(pid)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
+                timeout=10.0,
             )
+            # Exit code 0 = terminated; 128 = process not found (already exited)
+            if res.returncode in (0, 128):
+                return True
+            # Fallback to os.kill if taskkill returned a non-standard code
+            try:
+                os.kill(pid, signal.SIGTERM)
+                return True
+            except ProcessLookupError:
+                return True
+            except OSError:
+                return False
         else:
-            import signal
             try:
                 os.killpg(os.getpgid(pid), signal.SIGKILL)
+                return True
+            except ProcessLookupError:
+                return True
             except Exception:
                 try:
                     os.kill(pid, signal.SIGKILL)
+                    return True
+                except ProcessLookupError:
+                    return True
                 except Exception:
-                    pass
+                    return False
     except Exception as exc:
         logger.warning("Failed to terminate process tree for PID %s: %s", pid, exc)
+        return False
 
 
 @dataclass
@@ -210,8 +307,32 @@ class AntigravityRuntime:
             str(workspace_dir.resolve()) if workspace_dir is not None else str(self.repo_root)
         )
 
+        active_run_id = get_current_runtime_run_id()
+        if active_run_id and is_runtime_run_cancelled(active_run_id):
+            return AgentExecutionResult(
+                agent=validated_agent,
+                success=False,
+                stdout="",
+                stderr=f"Agent execution cancelled for run '{active_run_id}'.",
+                exit_code=-2,
+                duration_ms=0.0,
+                timed_out=False,
+                command=cmd,
+            )
+
         max_transient_retries = 2
         for attempt in range(max_transient_retries + 1):
+            if active_run_id and is_runtime_run_cancelled(active_run_id):
+                return AgentExecutionResult(
+                    agent=validated_agent,
+                    success=False,
+                    stdout="",
+                    stderr=f"Agent execution cancelled for run '{active_run_id}'.",
+                    exit_code=-2,
+                    duration_ms=0.0,
+                    timed_out=False,
+                    command=cmd,
+                )
             start_time = time.perf_counter()
             proc = None
             try:
@@ -227,6 +348,7 @@ class AntigravityRuntime:
                     errors="replace",
                     shell=False,
                 )
+                _register_active_subprocess(active_run_id, proc)
                 try:
                     stdout_str, stderr_str = proc.communicate(timeout=exec_timeout)
                     exit_code = proc.returncode
@@ -260,8 +382,22 @@ class AntigravityRuntime:
                         timed_out=True,
                         command=cmd,
                     )
+                finally:
+                    _unregister_active_subprocess(active_run_id, proc)
 
                 duration_ms = (time.perf_counter() - start_time) * 1000.0
+
+                if active_run_id and is_runtime_run_cancelled(active_run_id):
+                    return AgentExecutionResult(
+                        agent=validated_agent,
+                        success=False,
+                        stdout=stdout_str,
+                        stderr=(stderr_str + f"\nAgent execution cancelled for run '{active_run_id}'.").strip(),
+                        exit_code=-2,
+                        duration_ms=round(duration_ms, 2),
+                        timed_out=False,
+                        command=cmd,
+                    )
 
                 if exit_code != 0 and attempt < max_transient_retries:
                     combined_err = f"{stdout_str or ''} {stderr_str or ''}".lower()

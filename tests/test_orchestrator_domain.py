@@ -112,6 +112,8 @@ def test_requirement_c_canonical_company_run_states():
         "COMPLETED",
         "BLOCKED",
         "FAILED",
+        "CANCELLED",
+        "INTERRUPTED",
     }
     actual_states = {s.value for s in CompanyRunState}
     assert actual_states == expected_states

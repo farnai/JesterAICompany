@@ -43,6 +43,10 @@ from .core import (
 from .authority import (
     issue_sandbox_execution_token,
 )
+from .developer_inputs import (
+    DeveloperInputMode,
+    resolve_developer_upstream_requirements,
+)
 from .execution_grant import (
     ExecutionGrant,
     MissingApprovalError,
@@ -159,78 +163,72 @@ class EngineeringPipelineAdapter:
             raise UnsupportedRoleError(f"EngineeringPipelineAdapter only executes 'developer' work items, got '{role}'.")
 
         # ----------------------------------------------------------------------
-        # 1. Product + UX Fan-In Prerequisite Verification (STEP 17B-4 & STEP 23B.3)
+        # 1. Acyclic Developer Upstream Prerequisite Verification (Stage 2 DEF-007)
         # ----------------------------------------------------------------------
-        prod_item = None
-        ux_item = None
-
-        for dep_id in target_item.depends_on:
-            dep_w = next((w for w in run.active_plan.work_items if w.work_item_id == dep_id), None)
-            if dep_w:
-                dep_role = (dep_w.role or "").strip().lower()
-                if dep_role == "product":
-                    prod_item = dep_w
-                elif dep_role == "ux":
-                    ux_item = dep_w
-
-        all_plan_roles = {(w.role or "").strip().lower() for w in run.active_plan.work_items}
-        has_prod_in_plan = "product" in all_plan_roles
-        has_ux_in_plan = "ux" in all_plan_roles
-        is_direct_allowed = (
-            getattr(run.active_plan, "allow_direct_developer", False)
-            or getattr(run.active_plan, "task_category", None) in (
-                "BUG_FIX", "bug_fix", "SECURITY_SENSITIVE", "security_sensitive",
-                "SMALL_FEATURE", "small_feature", "UI_UX_CHANGE", "ui_ux_change",
-            )
-            or (run.team_selection and run.team_selection.get("task_category") in (
-                "BUG_FIX", "SECURITY_SENSITIVE", "SMALL_FEATURE", "UI_UX_CHANGE",
-            ))
+        upstream = resolve_developer_upstream_requirements(
+            active_plan=run.active_plan,
+            target_item=target_item,
+            team_selection=run.team_selection,
         )
+        prod_item = upstream.prod_item
+        ux_item = upstream.ux_item
 
-        requires_fan_in = (has_prod_in_plan or has_ux_in_plan) or not is_direct_allowed
-
-        if requires_fan_in:
-            if not prod_item or not ux_item:
+        if upstream.missing_roles:
+            if upstream.mode == DeveloperInputMode.FULL_FAN_IN:
                 err_msg = (
                     f"Developer macro work item '{target_item.work_item_id}' violates Product + UX Fan-In invariant: "
                     f"requires direct dependencies on BOTH Product and UX work items. "
                     f"Found depends_on: {target_item.depends_on}."
                 )
-                target_item.state = WorkItemState.FAILED.value
-                run.work_item_states[target_item.work_item_id] = WorkItemState.FAILED.value
-                run.transition_to(CompanyRunState.FAILED, error=err_msg)
-                run.add_event(
-                    event_type="WORK_ITEM_FAILED",
-                    work_item_id=target_item.work_item_id,
-                    role=role,
-                    reason=err_msg,
-                )
-                run.add_event("RUN_FAILED", reason=err_msg)
-                self.service.save_company_run(run)
-                raise EngineeringPreconditionError(err_msg)
-
-            # Verify completed states
-            prod_state = run.work_item_states.get(prod_item.work_item_id)
-            ux_state = run.work_item_states.get(ux_item.work_item_id)
-            if prod_state != WorkItemState.COMPLETED.value or ux_state != WorkItemState.COMPLETED.value:
+            else:
                 err_msg = (
-                    f"Developer work item '{target_item.work_item_id}' prerequisites incomplete: "
-                    f"Product '{prod_item.work_item_id}' state is '{prod_state}', UX '{ux_item.work_item_id}' state is '{ux_state}'."
+                    f"Developer macro work item '{target_item.work_item_id}' ({upstream.mode.value}) missing required "
+                    f"upstream dependencies: {list(upstream.missing_roles)}. Found depends_on: {target_item.depends_on}."
                 )
-                target_item.state = WorkItemState.FAILED.value
-                run.work_item_states[target_item.work_item_id] = WorkItemState.FAILED.value
-                run.transition_to(CompanyRunState.FAILED, error=err_msg)
-                run.add_event(
-                    event_type="WORK_ITEM_FAILED",
-                    work_item_id=target_item.work_item_id,
-                    role=role,
-                    reason=err_msg,
-                )
-                run.add_event("RUN_FAILED", reason=err_msg)
-                self.service.save_company_run(run)
-                raise EngineeringPreconditionError(err_msg)
+            target_item.state = WorkItemState.FAILED.value
+            run.work_item_states[target_item.work_item_id] = WorkItemState.FAILED.value
+            run.transition_to(CompanyRunState.FAILED, error=err_msg)
+            run.add_event(
+                event_type="WORK_ITEM_FAILED",
+                work_item_id=target_item.work_item_id,
+                role=role,
+                reason=err_msg,
+            )
+            run.add_event("RUN_FAILED", reason=err_msg)
+            self.service.save_company_run(run)
+            raise EngineeringPreconditionError(err_msg)
 
-        # Locate and verify Product and UX artifacts if required
+        # Verify completed states for all required upstream work items
+        incomplete_parts: List[str] = []
+        if upstream.require_product and prod_item is not None:
+            prod_state = run.work_item_states.get(prod_item.work_item_id)
+            if prod_state != WorkItemState.COMPLETED.value:
+                incomplete_parts.append(f"Product '{prod_item.work_item_id}' state is '{prod_state}'")
+        if upstream.require_ux and ux_item is not None:
+            ux_state = run.work_item_states.get(ux_item.work_item_id)
+            if ux_state != WorkItemState.COMPLETED.value:
+                incomplete_parts.append(f"UX '{ux_item.work_item_id}' state is '{ux_state}'")
+
+        if incomplete_parts:
+            err_msg = (
+                f"Developer work item '{target_item.work_item_id}' prerequisites incomplete: "
+                + ", ".join(incomplete_parts)
+                + "."
+            )
+            target_item.state = WorkItemState.FAILED.value
+            run.work_item_states[target_item.work_item_id] = WorkItemState.FAILED.value
+            run.transition_to(CompanyRunState.FAILED, error=err_msg)
+            run.add_event(
+                event_type="WORK_ITEM_FAILED",
+                work_item_id=target_item.work_item_id,
+                role=role,
+                reason=err_msg,
+            )
+            run.add_event("RUN_FAILED", reason=err_msg)
+            self.service.save_company_run(run)
+            raise EngineeringPreconditionError(err_msg)
+
+        # Locate and verify required upstream Product and/or UX artifacts
         proj_id = run.project_id or run.objective.project_id or f"proj_{run.run_id}"
         if proj_id not in self.service.company.projects:
             self.service.create_project(proj_id, name=f"Project for {run.objective.title}")
@@ -238,22 +236,22 @@ class EngineeringPipelineAdapter:
 
         prod_art = None
         ux_art = None
+        prod_task = None
+        ux_task = None
 
-        if requires_fan_in:
-            prod_task = None
-            if prod_item and prod_item.task_id:
-                try:
-                    prod_task = self.service.get_task(prod_item.task_id)
-                except Exception:
-                    prod_task = None
+        if prod_item and prod_item.task_id:
+            try:
+                prod_task = self.service.get_task(prod_item.task_id)
+            except Exception:
+                prod_task = None
 
-            ux_task = None
-            if ux_item and ux_item.task_id:
-                try:
-                    ux_task = self.service.get_task(ux_item.task_id)
-                except Exception:
-                    ux_task = None
+        if ux_item and ux_item.task_id:
+            try:
+                ux_task = self.service.get_task(ux_item.task_id)
+            except Exception:
+                ux_task = None
 
+        if upstream.require_product:
             if prod_task:
                 for r in reversed(prod_task.runs):
                     for a in r.artifacts:
@@ -262,18 +260,12 @@ class EngineeringPipelineAdapter:
                             break
                     if prod_art:
                         break
-
-            if ux_task:
-                for r in reversed(ux_task.runs):
-                    for a in r.artifacts:
-                        if a.artifact_type in (ArtifactType.UX_SPECIFICATION.value, ArtifactType.SPECIFICATION.value):
-                            ux_art = a
-                            break
-                    if ux_art:
-                        break
-
-            if not prod_art or not ux_art:
-                err_msg = "Could not locate verified Product and UX artifacts for Developer execution."
+            if not prod_art:
+                err_msg = (
+                    "Could not locate verified Product and UX artifacts for Developer execution."
+                    if upstream.mode == DeveloperInputMode.FULL_FAN_IN
+                    else "Could not locate verified Product artifact for Developer execution."
+                )
                 target_item.state = WorkItemState.FAILED.value
                 run.work_item_states[target_item.work_item_id] = WorkItemState.FAILED.value
                 run.transition_to(CompanyRunState.FAILED, error=err_msg)
@@ -282,25 +274,54 @@ class EngineeringPipelineAdapter:
                 self.service.save_company_run(run)
                 raise ArtifactVerificationError(err_msg)
 
-            # Verify physical files and SHA-256 on disk
-            for art_name, art in (("Product", prod_art), ("UX", ux_art)):
-                art_path = _resolve_artifact_file_path(self.service.output_dir, art)
-                if not art_path.is_file():
-                    err_msg = f"{art_name} artifact file '{art.path}' does not exist on disk."
-                    target_item.state = WorkItemState.FAILED.value
-                    run.work_item_states[target_item.work_item_id] = WorkItemState.FAILED.value
-                    run.transition_to(CompanyRunState.FAILED, error=err_msg)
-                    self.service.save_company_run(run)
-                    raise ArtifactVerificationError(err_msg)
+        if upstream.require_ux:
+            if ux_task:
+                for r in reversed(ux_task.runs):
+                    for a in r.artifacts:
+                        if a.artifact_type in (ArtifactType.UX_SPECIFICATION.value, ArtifactType.SPECIFICATION.value):
+                            ux_art = a
+                            break
+                    if ux_art:
+                        break
+            if not ux_art:
+                err_msg = (
+                    "Could not locate verified Product and UX artifacts for Developer execution."
+                    if upstream.mode == DeveloperInputMode.FULL_FAN_IN
+                    else "Could not locate verified UX artifact for Developer execution."
+                )
+                target_item.state = WorkItemState.FAILED.value
+                run.work_item_states[target_item.work_item_id] = WorkItemState.FAILED.value
+                run.transition_to(CompanyRunState.FAILED, error=err_msg)
+                run.add_event("WORK_ITEM_FAILED", work_item_id=target_item.work_item_id, role=role, reason=err_msg)
+                run.add_event("RUN_FAILED", reason=err_msg)
+                self.service.save_company_run(run)
+                raise ArtifactVerificationError(err_msg)
 
-                actual_sha = hashlib.sha256(art_path.read_bytes()).hexdigest()
-                if actual_sha != art.sha256:
-                    err_msg = f"{art_name} artifact checksum mismatch: expected {art.sha256}, got {actual_sha}."
-                    target_item.state = WorkItemState.FAILED.value
-                    run.work_item_states[target_item.work_item_id] = WorkItemState.FAILED.value
-                    run.transition_to(CompanyRunState.FAILED, error=err_msg)
-                    self.service.save_company_run(run)
-                    raise ArtifactVerificationError(err_msg)
+        # Verify physical files and SHA-256 on disk for all required upstream artifacts
+        upstream_to_verify: List[Tuple[str, Artifact]] = []
+        if prod_art is not None:
+            upstream_to_verify.append(("Product", prod_art))
+        if ux_art is not None:
+            upstream_to_verify.append(("UX", ux_art))
+
+        for art_name, art in upstream_to_verify:
+            art_path = _resolve_artifact_file_path(self.service.output_dir, art)
+            if not art_path.is_file():
+                err_msg = f"{art_name} artifact file '{art.path}' does not exist on disk."
+                target_item.state = WorkItemState.FAILED.value
+                run.work_item_states[target_item.work_item_id] = WorkItemState.FAILED.value
+                run.transition_to(CompanyRunState.FAILED, error=err_msg)
+                self.service.save_company_run(run)
+                raise ArtifactVerificationError(err_msg)
+
+            actual_sha = hashlib.sha256(art_path.read_bytes()).hexdigest()
+            if actual_sha != art.sha256:
+                err_msg = f"{art_name} artifact checksum mismatch: expected {art.sha256}, got {actual_sha}."
+                target_item.state = WorkItemState.FAILED.value
+                run.work_item_states[target_item.work_item_id] = WorkItemState.FAILED.value
+                run.transition_to(CompanyRunState.FAILED, error=err_msg)
+                self.service.save_company_run(run)
+                raise ArtifactVerificationError(err_msg)
 
         # ----------------------------------------------------------------------
         # 1.5 Founder Design Approval Enforcement Gate (STEP 24.3)
@@ -442,7 +463,8 @@ class EngineeringPipelineAdapter:
                 required_roles=["developer"],
                 expected_output=list(target_item.expected_outputs),
             )
-            plan_task.allow_direct_developer = not requires_fan_in
+            plan_task.allow_direct_developer = upstream.allow_direct_developer
+            plan_task.metadata["developer_input_mode"] = upstream.mode.value
 
             # Attach verified Product and UX artifacts if present
             if prod_art:

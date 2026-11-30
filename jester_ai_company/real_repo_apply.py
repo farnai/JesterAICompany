@@ -31,7 +31,10 @@ import logging
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
+import threading
+import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 import uuid
 
@@ -496,44 +499,133 @@ class RealRepoApplyResult:
 # Stored in JesterAICompany runtime state (.runs/locks/), NOT in target .git
 # ==============================================================================
 
+def _is_pid_alive(pid: Any) -> bool:
+    """Return True if a local OS process with the given PID is currently alive (Stage 2 DEF-020)."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            ERROR_ACCESS_DENIED = 5
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                err = ctypes.get_last_error()
+                # Access denied means the process exists under another privilege level
+                return err == ERROR_ACCESS_DENIED
+            try:
+                exit_code = wintypes.DWORD()
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return exit_code.value == STILL_ACTIVE
+                return False
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    else:
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+
+
 class RealRepoApplyLock:
     """Process-level external repository apply lock stored in company runtime state."""
 
     def __init__(self, locks_dir: Path, repo_root: Path, timeout_seconds: float = 10.0):
         self.locks_dir = locks_dir.resolve()
         self.repo_root = repo_root.resolve()
-        self.timeout_seconds = timeout_seconds
+        self.timeout_seconds = max(0.0, float(timeout_seconds))
 
         repo_hash = hashlib.sha256(self.repo_root.as_posix().encode("utf-8")).hexdigest()[:16]
         self.lock_file = self.locks_dir / f"apply_{repo_hash}.lock"
         self._acquired = False
 
+    def _try_reclaim_stale_lock(self) -> Tuple[bool, Optional[int], Optional[int], Optional[str]]:
+        """Inspect an existing lock file; reclaim it atomically if holder PID is dead.
+
+        Returns (reclaimed, holder_pid, holder_thread_id, holder_proposal_id).
+        """
+        try:
+            raw = self.lock_file.read_text(encoding="utf-8")
+            content = json.loads(raw)
+        except FileNotFoundError:
+            return True, None, None, None
+        except (json.JSONDecodeError, OSError):
+            return False, None, None, None
+
+        holder_pid = content.get("pid")
+        holder_tid = content.get("thread_id")
+        holder_prop = content.get("proposal_id")
+
+        if isinstance(holder_pid, int) and not _is_pid_alive(holder_pid):
+            logger.warning(
+                "Recovering stale RealRepoApply lock '%s' left by dead PID %s (proposal: %s).",
+                self.lock_file,
+                holder_pid,
+                holder_prop,
+            )
+            try:
+                self.lock_file.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Failed to remove stale lock file '%s': %s", self.lock_file, exc)
+                return False, holder_pid, holder_tid, holder_prop
+            return True, holder_pid, holder_tid, holder_prop
+
+        return False, holder_pid, holder_tid, holder_prop
+
     def acquire(self, proposal_id: str) -> None:
         self.locks_dir.mkdir(parents=True, exist_ok=True)
-        if self.lock_file.exists():
-            try:
-                content = json.loads(self.lock_file.read_text(encoding="utf-8"))
-                holder_pid = content.get("pid")
-                holder_prop = content.get("proposal_id")
-                raise ConcurrentApplyError(
-                    f"Repository '{self.repo_root}' is already locked by PID {holder_pid} (proposal: {holder_prop})."
-                )
-            except (json.JSONDecodeError, OSError):
-                raise ConcurrentApplyError(f"Repository '{self.repo_root}' lock file exists: '{self.lock_file}'.")
+        deadline = time.monotonic() + self.timeout_seconds
+        current_pid = os.getpid()
+        current_tid = threading.get_ident()
 
-        try:
-            fd = os.open(str(self.lock_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                payload = {
-                    "pid": os.getpid(),
-                    "proposal_id": proposal_id,
-                    "target_repo": self.repo_root.as_posix(),
-                    "acquired_at": _utc_now_iso(),
-                }
-                json.dump(payload, f)
-            self._acquired = True
-        except FileExistsError as exc:
-            raise ConcurrentApplyError(f"Repository '{self.repo_root}' was locked concurrently.") from exc
+        while True:
+            try:
+                fd = os.open(str(self.lock_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    payload = {
+                        "pid": current_pid,
+                        "thread_id": current_tid,
+                        "proposal_id": proposal_id,
+                        "target_repo": self.repo_root.as_posix(),
+                        "acquired_at": _utc_now_iso(),
+                    }
+                    json.dump(payload, f)
+                self._acquired = True
+                return
+            except FileExistsError:
+                reclaimed, holder_pid, holder_tid, holder_prop = self._try_reclaim_stale_lock()
+                if reclaimed:
+                    continue
+
+                # Same-thread re-entry can never release itself by waiting — fail fast
+                if holder_pid == current_pid and (holder_tid is None or holder_tid == current_tid):
+                    raise ConcurrentApplyError(
+                        f"Repository '{self.repo_root}' is already locked by PID {holder_pid} (proposal: {holder_prop})."
+                    )
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if holder_pid is not None:
+                        raise ConcurrentApplyError(
+                            f"Repository '{self.repo_root}' is already locked by PID {holder_pid} (proposal: {holder_prop})."
+                        )
+                    raise ConcurrentApplyError(
+                        f"Repository '{self.repo_root}' lock file exists: '{self.lock_file}'."
+                    )
+                time.sleep(min(0.05, remaining))
 
     def release(self) -> None:
         if self._acquired:
@@ -1088,6 +1180,27 @@ def classify_crash_state(
     try:
         actual_files = validate_real_repo_diff(repo_root, expected_files, allow_untracked=allow_untracked)
         if set(actual_files) == {Path(f).as_posix().lstrip("/").lower() for f in expected_files}:
+            # If patch_text is a real unified diff, verify exact reverse applicability to prove
+            # the working tree matches the exact approved patch content (not arbitrary edits to same files).
+            looks_like_diff = (
+                bool(patch_text)
+                and ("diff --git " in patch_text or ("--- " in patch_text and "+++ " in patch_text))
+            )
+            if looks_like_diff:
+                normalized_patch = patch_text.replace("\r\n", "\n").encode("utf-8")
+                with tempfile.NamedTemporaryFile(mode="wb", suffix=".patch", delete=False) as tf:
+                    tf.write(normalized_patch)
+                    tmp_patch = Path(tf.name)
+                try:
+                    rev_code, _, _ = run_git(
+                        ["-c", "core.hooksPath=/dev/null", "apply", "--reverse", "--check", "--whitespace=nowarn", "--ignore-whitespace", str(tmp_patch)],
+                        cwd=repo_root,
+                    )
+                finally:
+                    tmp_patch.unlink(missing_ok=True)
+                if rev_code == 0:
+                    return CrashStateClassification.EXACT_APPROVED_PATCH_PRESENT
+                return CrashStateClassification.PARTIAL_OR_UNKNOWN_STATE
             return CrashStateClassification.EXACT_APPROVED_PATCH_PRESENT
     except PostApplyDiffMismatchError:
         pass

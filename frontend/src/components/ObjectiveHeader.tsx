@@ -6,6 +6,7 @@ interface ObjectiveHeaderProps {
   activeProject: RepositoryProject | null
   activeTask?: Task | null
   onOpenApproval?: () => void
+  onCancelRun?: (runId: string) => Promise<any> | void
 }
 
 const LIFECYCLE_PHASES = [
@@ -25,6 +26,7 @@ export const ObjectiveHeader: React.FC<ObjectiveHeaderProps> = ({
   activeProject,
   activeTask,
   onOpenApproval,
+  onCancelRun,
 }) => {
   const objective = run?.objective
   const title =
@@ -104,6 +106,8 @@ export const ObjectiveHeader: React.FC<ObjectiveHeaderProps> = ({
     if (run?.state === 'PLAN_READY') return 'Plan Ready'
     if (run?.state === 'FAILED') return 'Failed'
     if (run?.state === 'BLOCKED') return 'Blocked'
+    if (run?.state === 'CANCELLED') return 'Cancelled'
+    if (run?.state === 'INTERRUPTED') return 'Interrupted'
     if (run?.state === 'RUNNING') {
       return isLive ? 'Working' : 'Restored'
     }
@@ -155,6 +159,30 @@ export const ObjectiveHeader: React.FC<ObjectiveHeaderProps> = ({
         </div>
 
         <div className="meta-right-group">
+          {run &&
+            onCancelRun &&
+            ['CREATED', 'PLANNING', 'PLAN_READY', 'RUNNING', 'WAITING_FOR_CLARIFICATION', 'WAITING_FOR_HUMAN', 'READY_FOR_HUMAN_APPLY'].includes(
+              run.state
+            ) && (
+              <button
+                type="button"
+                data-testid="cancel-run-btn"
+                onClick={() => onCancelRun(run.run_id)}
+                style={{
+                  padding: '5px 10px',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  borderRadius: '6px',
+                  border: '1px solid #fecaca',
+                  background: '#fef2f2',
+                  color: '#b91c1c',
+                  cursor: 'pointer',
+                  marginRight: '10px',
+                }}
+              >
+                Cancel Run
+              </button>
+            )}
           <div className="elapsed-timer-block">
             <div className="elapsed-time-row">
               <span className="timer-icon">⏱</span>

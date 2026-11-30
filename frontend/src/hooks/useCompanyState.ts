@@ -257,6 +257,37 @@ export function useCompanyState(pollInterval: number = 4000) {
     return res
   }
 
+  const approveDesign = async (
+    runId: string,
+    conceptId: string,
+    notes?: string
+  ) => {
+    const res = await api.approveDesignConcept(runId, {
+      concept_id: conceptId,
+      founder_id: 'Human Founder',
+      notes,
+      auto_run: true,
+    })
+    await fetchState(false)
+    return res
+  }
+
+  const rejectDesign = async (
+    runId: string,
+    reason: string = 'Rejected by Human Founder',
+    requestRevisions: boolean = false
+  ) => {
+    const res = await api.rejectDesignConcepts(runId, reason, requestRevisions)
+    await fetchState(false)
+    return res
+  }
+
+  const cancelRun = async (runId: string, reason: string = 'Cancelled by Human Founder') => {
+    const res = await api.cancelCompanyRun(runId, reason)
+    await fetchState(false)
+    return res
+  }
+
   const sendChat = async (content: string) => {
     const res = await api.sendChatMessage(content)
     setChatMessages((prev) => [...prev, res.user_message, res.reply])
@@ -271,7 +302,8 @@ export function useCompanyState(pollInterval: number = 4000) {
   }
 
   const remediateTask = async (taskId: string, feedback: string) => {
-    const res = await api.retryTask(taskId, undefined, true)
+    // DEF-026: do not force hardcoded mock=true in UI remediation flow
+    const res = await api.retryTask(taskId, undefined, false)
     await api.sendChatMessage(
       `Founder directed QA Remediation on Task ${taskId}: ${feedback}`,
       'owner',
@@ -317,6 +349,9 @@ export function useCompanyState(pollInterval: number = 4000) {
     rejectRun,
     applyRun,
     submitClarification,
+    approveDesign,
+    rejectDesign,
+    cancelRun,
     sendChat,
     executeTask,
     remediateTask,

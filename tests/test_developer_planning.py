@@ -462,21 +462,21 @@ def test_developer_planning_fan_in_shape_acceptance_and_rejections():
         d_zero = service.create_task(project_id=proj.id, title="D0", goal="D", required_roles=["developer"])
         with pytest.raises(HandoffPolicyError) as exc_g:
             service.execute_developer_planning_task(d_zero.id)
-        assert "requires exactly 2 input artifacts" in str(exc_g.value)
+        assert "requires 2 input artifacts" in str(exc_g.value)
 
         # H: Product-only rejected
         d_prod_only = service.create_task(project_id=proj.id, title="D_P", goal="D", required_roles=["developer"])
         service.attach_input_artifact(d_prod_only.id, p_art.id)
         with pytest.raises(HandoffPolicyError) as exc_h:
             service.execute_developer_planning_task(d_prod_only.id)
-        assert "requires exactly 2 input artifacts" in str(exc_h.value)
+        assert "requires 2 input artifacts" in str(exc_h.value)
 
         # I: UX-only rejected
         d_ux_only = service.create_task(project_id=proj.id, title="D_U", goal="D", required_roles=["developer"])
         service.attach_input_artifact(d_ux_only.id, u_art.id)
         with pytest.raises(HandoffPolicyError) as exc_i:
             service.execute_developer_planning_task(d_ux_only.id)
-        assert "requires exactly 2 input artifacts" in str(exc_i.value)
+        assert "requires 2 input artifacts" in str(exc_i.value)
 
         # J: Duplicate Product (two Product artifacts) rejected
         d_two_prod = service.create_task(project_id=proj.id, title="D_PP", goal="D", required_roles=["developer"])
@@ -484,7 +484,7 @@ def test_developer_planning_fan_in_shape_acceptance_and_rejections():
         service.attach_input_artifact(d_two_prod.id, p_art2.id)
         with pytest.raises(HandoffPolicyError) as exc_j:
             service.execute_developer_planning_task(d_two_prod.id)
-        assert "requires exactly one 'product' artifact and one 'ux' artifact" in str(exc_j.value)
+        assert "requires exactly one 'product' artifact" in str(exc_j.value)
 
         # K: Duplicate UX (two UX artifacts) rejected
         d_two_ux = service.create_task(project_id=proj.id, title="D_UU", goal="D", required_roles=["developer"])
@@ -492,7 +492,7 @@ def test_developer_planning_fan_in_shape_acceptance_and_rejections():
         service.attach_input_artifact(d_two_ux.id, u_art2.id)
         with pytest.raises(HandoffPolicyError) as exc_k:
             service.execute_developer_planning_task(d_two_ux.id)
-        assert "requires exactly one 'product' artifact and one 'ux' artifact" in str(exc_k.value)
+        assert "requires exactly one 'product' artifact" in str(exc_k.value)
 
         # L: Product + Marketing rejected (Marketing -> Developer is not allowed)
         d_pm = service.create_task(project_id=proj.id, title="D_PM", goal="D", required_roles=["developer"])
@@ -507,14 +507,14 @@ def test_developer_planning_fan_in_shape_acceptance_and_rejections():
             service.attach_input_artifact(d_ru.id, r_art.id)
         assert "not permitted" in str(exc_m.value)
 
-        # N: Extra third artifact rejected
+        # N: Extra third non-prototype artifact rejected (DEF-008 allows 3rd artifact ONLY for UX prototype/design concept)
         d_three = service.create_task(project_id=proj.id, title="D3", goal="D", required_roles=["developer"])
         service.attach_input_artifact(d_three.id, p_art.id)
         service.attach_input_artifact(d_three.id, u_art.id)
         service.attach_input_artifact(d_three.id, p_art2.id)
         with pytest.raises(HandoffPolicyError) as exc_n:
             service.execute_developer_planning_task(d_three.id)
-        assert "requires exactly 2 input artifacts" in str(exc_n.value)
+        assert "requires exactly one 'product' artifact" in str(exc_n.value)
 
         # D & E: Product + UX accepted in ANY attachment order
         # Attachment order: Product then UX

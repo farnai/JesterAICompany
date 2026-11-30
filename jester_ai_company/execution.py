@@ -19,12 +19,16 @@ Flow:
 
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional
 import uuid
+import warnings
+
+logger = logging.getLogger(__name__)
 
 from .core import (
     Artifact,
@@ -93,9 +97,20 @@ class TaskExecutor:
     ) -> TaskRun:
         """Execute a TaskRun for the given Task within its Project context.
 
+        DEPRECATED (Stage 2 DEF-026): Legacy TaskExecutor is deprecated in favor of
+        CompanyRun orchestration (`CompanyService.create_company_run` / `plan_company_run`).
         If verification fails, records the failed TaskRun on the Task.
         A subsequent call creates a new TaskRun with incremented attempt_number.
         """
+        warnings.warn(
+            "TaskExecutor.execute_task is deprecated (DEF-026); use CompanyRun orchestration instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        logger.warning(
+            "Legacy TaskExecutor.execute_task invoked for task '%s' (deprecated; prefer CompanyRun).",
+            task.id,
+        )
         # Resolve project
         proj = project
         if proj is None:

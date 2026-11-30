@@ -15,6 +15,8 @@ interface CompanyFloorProps {
   onInspectArtifact?: (artifactPath: string) => void
   onOpenApproval?: () => void
   onSubmitClarification?: (response: string) => Promise<any> | void
+  onApproveDesign?: (conceptId: string, notes?: string) => Promise<any> | void
+  onRejectDesign?: (reason?: string, requestRevisions?: boolean) => Promise<any> | void
   activeTask?: Task | null
   taskRuns?: TaskRun[]
   verifications?: VerificationResult[]
@@ -28,6 +30,8 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
   onInspectArtifact,
   onOpenApproval,
   onSubmitClarification,
+  onApproveDesign,
+  onRejectDesign,
   activeTask,
   taskRuns,
   verifications,
@@ -404,6 +408,96 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
           run={run}
           onSubmitClarification={onSubmitClarification}
         />
+      )}
+
+      {/* =================================================================== */}
+      {/* FOUNDER DESIGN APPROVAL CARD (Stage 2 DEF-009)                      */}
+      {/* =================================================================== */}
+      {run && run.state === 'WAITING_FOR_HUMAN' && (onApproveDesign || onRejectDesign) && (
+        <section
+          data-testid="founder-design-approval-card"
+          aria-label="Founder Design Approval Gate"
+          style={{
+            background: '#fffbeb',
+            border: '1px solid #fcd34d',
+            borderRadius: '10px',
+            padding: '14px 16px',
+            marginBottom: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+            <strong style={{ fontSize: '13px', color: '#92400e' }}>
+              Founder Design Approval Required
+            </strong>
+            <span style={{ fontSize: '11px', color: '#b45309' }}>WAITING_FOR_HUMAN</span>
+          </div>
+          <p style={{ margin: '0 0 10px 0', fontSize: '12px', color: '#78350f' }}>
+            Review visual design concept proposals and approve one to proceed to Developer implementation, or reject/request revisions.
+          </p>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+            {(run.design_concepts && run.design_concepts.length > 0
+              ? run.design_concepts
+              : [{ concept_id: 'concept_1', title: 'Primary Design Concept' }]
+            ).map((concept) => (
+              <button
+                key={concept.concept_id}
+                type="button"
+                data-testid={`approve-design-btn-${concept.concept_id}`}
+                onClick={() => onApproveDesign?.(concept.concept_id)}
+                style={{
+                  padding: '6px 12px',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  borderRadius: '6px',
+                  border: 'none',
+                  background: '#059669',
+                  color: '#ffffff',
+                  cursor: 'pointer',
+                }}
+              >
+                Approve Design: {concept.title || concept.concept_id}
+              </button>
+            ))}
+            {onRejectDesign && (
+              <>
+                <button
+                  type="button"
+                  data-testid="request-design-revisions-btn"
+                  onClick={() => onRejectDesign('Founder requested design revisions', true)}
+                  style={{
+                    padding: '6px 12px',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    borderRadius: '6px',
+                    border: '1px solid #d97706',
+                    background: '#ffffff',
+                    color: '#92400e',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Request Revisions
+                </button>
+                <button
+                  type="button"
+                  data-testid="reject-design-btn"
+                  onClick={() => onRejectDesign('Rejected by Human Founder', false)}
+                  style={{
+                    padding: '6px 12px',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    borderRadius: '6px',
+                    border: '1px solid #fca5a5',
+                    background: '#fef2f2',
+                    color: '#b91c1c',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Reject Concepts
+                </button>
+              </>
+            )}
+          </div>
+        </section>
       )}
 
       {/* =================================================================== */}

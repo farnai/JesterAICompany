@@ -28,6 +28,7 @@ import json
 import logging
 from pathlib import Path
 import subprocess
+import threading
 import time
 
 def _utc_now_iso() -> str:
@@ -69,6 +70,10 @@ from .marketing_result import (
     MarketingTaskResult,
     build_marketing_execution_prompt,
     parse_and_validate_marketing_result,
+)
+from .developer_inputs import (
+    DeveloperInputMode,
+    validate_developer_input_artifacts,
 )
 from .developer_result import (
     DeveloperResultParseError,
@@ -238,7 +243,13 @@ from .proposal import (
     build_task_proposal_prompt,
     parse_and_validate_proposal,
 )
-from .runtime import AntigravityRuntime, InvalidAgentError
+from .runtime import (
+    AntigravityRuntime,
+    InvalidAgentError,
+    bind_runtime_run_context,
+    cancel_subprocesses_for_run,
+    is_runtime_run_cancelled,
+)
 from .orchestrator import (
     CEOOrchestrationPlan,
     CEOPlannedWorkItem,
@@ -490,6 +501,8 @@ class CompanyService:
         )
         self.founder_authenticator: FounderSessionAuthenticator = FounderSessionAuthenticator()
         self._company_runs: Dict[str, CompanyRun] = {}
+        self._state_lock: threading.RLock = threading.RLock()
+        self._cancelled_runs: Set[str] = set()
         self.project_registry: ProjectRegistry = ProjectRegistry()
         self.knowledge_registry: ProjectKnowledgeRegistry = ProjectKnowledgeRegistry()
 
@@ -2149,41 +2162,20 @@ class CompanyService:
                 f"Cannot execute task '{task.id}': Task is assigned to {task.required_roles}, expected exactly ['developer']."
             )
 
-        # 2. Exact Fan-In Shape Validation (STEP 13A & STEP 23B.3 Adaptive Exception)
+        # 2. Acyclic Developer Input Contract Validation (Stage 2 DEF-007 & DEF-008)
         allow_direct = getattr(task, "allow_direct_developer", False)
-        if not allow_direct and len(task.input_artifacts) != 2:
-            raise HandoffPolicyError(
-                f"Developer planning task '{task.id}' requires exactly 2 input artifacts (1 Product, 1 UX), found {len(task.input_artifacts)}."
-            )
-
-        if not allow_direct:
-            ref1, ref2 = task.input_artifacts[0], task.input_artifacts[1]
-            if ref1.artifact_id == ref2.artifact_id:
-                raise HandoffPolicyError(
-                    f"Developer planning task '{task.id}' contains duplicate references to artifact '{ref1.artifact_id}'."
-                )
-
-            lineage1 = self.find_artifact(ref1.artifact_id)
-            lineage2 = self.find_artifact(ref2.artifact_id)
-            if not lineage1 or not lineage2:
-                raise ArtifactVerificationError("One or more input artifacts could not be found in company state.")
-
-            producer_roles = {
-                (lineage1[2].producer_role or "").lower(),
-                (lineage2[2].producer_role or "").lower(),
-            }
-            if producer_roles != {"product", "ux"}:
-                raise HandoffPolicyError(
-                    f"Developer planning task requires exactly one 'product' artifact and one 'ux' artifact. Found roles: {sorted(producer_roles)}."
-                )
-        else:
-            seen_ids = set()
-            for ref in task.input_artifacts:
-                if ref.artifact_id in seen_ids:
-                    raise HandoffPolicyError(f"Duplicate reference to artifact '{ref.artifact_id}'.")
-                seen_ids.add(ref.artifact_id)
-                if not self.find_artifact(ref.artifact_id):
-                    raise ArtifactVerificationError(f"Input artifact '{ref.artifact_id}' could not be found in company state.")
+        input_mode = (task.metadata or {}).get("developer_input_mode")
+        resolved_artifacts = []
+        for ref in task.input_artifacts:
+            lineage = self.find_artifact(ref.artifact_id)
+            resolved_artifacts.append(lineage[2] if lineage else None)
+        validate_developer_input_artifacts(
+            task_id=task.id,
+            input_refs=task.input_artifacts,
+            resolved_artifacts=resolved_artifacts,
+            allow_direct=allow_direct,
+            input_mode=input_mode,
+        )
 
         # 3. Preflight validation & loading of input artifacts
         verified_artifacts = self._verify_and_load_input_artifacts(task)
@@ -4797,7 +4789,7 @@ class CompanyService:
                 required_roles=["developer"],
             )
             if default_proj and patch_task.id not in default_proj.tasks:
-                default_proj.add_task(patch_task)
+                default_proj.tasks[patch_task.id] = patch_task
 
         actual_sha = hashlib.sha256(patch_bytes).hexdigest()
         if actual_sha != protected_grant.code_patch_sha256:
@@ -4819,11 +4811,31 @@ class CompanyService:
         lock.acquire(protected_grant.proposal_id)
 
         try:
+            idempotent_recovery = False
             is_clean, dirty_stdout = verify_target_repo_cleanliness(target_repo, allow_untracked=False)
             if not is_clean:
-                raise TargetRepositoryDirtyError(
-                    f"Target repository '{target_repo}' is dirty before protected apply:\n{dirty_stdout}"
+                crash_state = classify_crash_state(
+                    target_repo,
+                    patch_text,
+                    protected_grant.expected_changed_files,
+                    allow_untracked=False,
                 )
+                if crash_state == CrashStateClassification.EXACT_APPROVED_PATCH_PRESENT:
+                    idempotent_recovery = True
+                    logger.info(
+                        "Protected apply crash recovery: exact approved patch already present in '%s'; "
+                        "completing idempotently without re-applying.",
+                        target_repo,
+                    )
+                elif crash_state == CrashStateClassification.PARTIAL_OR_UNKNOWN_STATE:
+                    raise CrashRecoveryBlockError(
+                        f"Target repository '{target_repo}' has an unresolved crash/partial apply state ({crash_state.value}). "
+                        f"Fails closed and blocks new apply.\nStatus:\n{dirty_stdout}"
+                    )
+                else:
+                    raise TargetRepositoryDirtyError(
+                        f"Target repository '{target_repo}' is dirty before protected apply:\n{dirty_stdout}"
+                    )
 
             locked_head = resolve_repo_head_commit(target_repo)
             if locked_head != protected_grant.expected_head_hash:
@@ -4843,17 +4855,19 @@ class CompanyService:
                 authenticator=self.founder_authenticator,
             )
 
-            precheck_code_patch_applicability(target_repo, patch_text)
-            try:
-                apply_code_patch_to_real_repo(target_repo, patch_text)
-            except PatchApplyFailedError:
-                rollback_real_repo_apply(target_repo, patch_text, protected_grant.expected_changed_files, allow_untracked=False)
-                raise
+            if not idempotent_recovery:
+                precheck_code_patch_applicability(target_repo, patch_text)
+                try:
+                    apply_code_patch_to_real_repo(target_repo, patch_text)
+                except PatchApplyFailedError:
+                    rollback_real_repo_apply(target_repo, patch_text, protected_grant.expected_changed_files, allow_untracked=False)
+                    raise
 
             try:
                 actual_files = validate_real_repo_diff(target_repo, protected_grant.expected_changed_files, allow_untracked=False)
             except PostApplyDiffMismatchError:
-                rollback_real_repo_apply(target_repo, patch_text, protected_grant.expected_changed_files, allow_untracked=False)
+                if not idempotent_recovery:
+                    rollback_real_repo_apply(target_repo, patch_text, protected_grant.expected_changed_files, allow_untracked=False)
                 raise
 
             # Atomically verify + consume grant, decision, and nonce inside ONE dual-locked transaction
@@ -4872,12 +4886,17 @@ class CompanyService:
 
             end_time = datetime.now(timezone.utc)
             duration_ms = (end_time - start_time).total_seconds() * 1000.0
+            summary_msg = (
+                f"Idempotently recovered already-applied CODE_PATCH '{protected_grant.code_patch_artifact_id}' via ProtectedOperationGrant."
+                if idempotent_recovery
+                else f"Successfully applied CODE_PATCH '{protected_grant.code_patch_artifact_id}' via ProtectedOperationGrant."
+            )
             result = RealRepoApplyResult(
                 grant_id=protected_grant.grant_id,
                 proposal_id=protected_grant.proposal_id,
                 target_repository_root=protected_grant.target_repository_root,
                 status=RealRepoApplyStatus.APPLIED_SUCCESSFULLY.value,
-                summary=f"Successfully applied CODE_PATCH '{protected_grant.code_patch_artifact_id}' via ProtectedOperationGrant.",
+                summary=summary_msg,
                 pre_apply_head=protected_grant.expected_head_hash,
                 post_apply_head=locked_head,
                 expected_files=list(protected_grant.expected_changed_files),
@@ -5058,7 +5077,7 @@ class CompanyService:
                     required_roles=["developer"],
                 )
                 if default_proj and patch_task.id not in default_proj.tasks:
-                    default_proj.add_task(patch_task)
+                    default_proj.tasks[patch_task.id] = patch_task
             else:
                 raise CandidateNotEligibleError(f"CODE_PATCH artifact '{grant.code_patch_artifact_id}' not found.")
 
@@ -5091,17 +5110,26 @@ class CompanyService:
                             allow_untracked = True
                             break
 
+            idempotent_recovery = False
             is_clean, dirty_stdout = verify_target_repo_cleanliness(target_repo, allow_untracked=allow_untracked)
             if not is_clean:
                 crash_state = classify_crash_state(target_repo, patch_text, grant.expected_changed_files, allow_untracked=allow_untracked)
-                if crash_state == CrashStateClassification.PARTIAL_OR_UNKNOWN_STATE:
+                if crash_state == CrashStateClassification.EXACT_APPROVED_PATCH_PRESENT:
+                    idempotent_recovery = True
+                    logger.info(
+                        "RealRepoApply crash recovery: exact approved patch already present in '%s'; "
+                        "completing transaction idempotently without re-applying.",
+                        target_repo,
+                    )
+                elif crash_state == CrashStateClassification.PARTIAL_OR_UNKNOWN_STATE:
                     raise CrashRecoveryBlockError(
                         f"Target repository '{target_repo}' has an unresolved crash/partial apply state ({crash_state.value}). "
                         f"Fails closed and blocks new apply.\nStatus:\n{dirty_stdout}"
                     )
-                raise TargetRepositoryDirtyError(
-                    f"Target repository '{target_repo}' is dirty before mutation:\n{dirty_stdout}"
-                )
+                else:
+                    raise TargetRepositoryDirtyError(
+                        f"Target repository '{target_repo}' is dirty before mutation:\n{dirty_stdout}"
+                    )
 
             # 2. Exact HEAD commit match
             current_head = resolve_repo_head_commit(target_repo)
@@ -5111,24 +5139,26 @@ class CompanyService:
                     f"to '{current_head}' before apply. Aborting mutation."
                 )
 
-            # 3. Non-mutating precheck under lock
-            precheck_code_patch_applicability(target_repo, patch_text)
+            if not idempotent_recovery:
+                # 3. Non-mutating precheck under lock
+                precheck_code_patch_applicability(target_repo, patch_text)
 
-            # 4. Purely deterministic mutation boundary (Principle 11 & 12)
-            # No agent runtime / LLM invocations occur!
-            try:
-                apply_code_patch_to_real_repo(target_repo, patch_text)
-            except PatchApplyFailedError as exc:
-                logger.warning("Patch apply failed (%s). Triggering rollback.", exc)
-                rollback_real_repo_apply(target_repo, patch_text, grant.expected_changed_files, allow_untracked=allow_untracked)
-                raise
+                # 4. Purely deterministic mutation boundary (Principle 11 & 12)
+                # No agent runtime / LLM invocations occur!
+                try:
+                    apply_code_patch_to_real_repo(target_repo, patch_text)
+                except PatchApplyFailedError as exc:
+                    logger.warning("Patch apply failed (%s). Triggering rollback.", exc)
+                    rollback_real_repo_apply(target_repo, patch_text, grant.expected_changed_files, allow_untracked=allow_untracked)
+                    raise
 
             # 5. Exact diff equivalence validation (Principle 8)
             try:
                 actual_files = validate_real_repo_diff(target_repo, grant.expected_changed_files, allow_untracked=allow_untracked)
             except PostApplyDiffMismatchError as val_exc:
-                logger.warning("Post-apply diff validation failed (%s). Triggering rollback.", val_exc)
-                rollback_real_repo_apply(target_repo, patch_text, grant.expected_changed_files, allow_untracked=allow_untracked)
+                if not idempotent_recovery:
+                    logger.warning("Post-apply diff validation failed (%s). Triggering rollback.", val_exc)
+                    rollback_real_repo_apply(target_repo, patch_text, grant.expected_changed_files, allow_untracked=allow_untracked)
                 raise
 
             # 6. Consume the grant (single-use protection)
@@ -5166,7 +5196,11 @@ class CompanyService:
                 proposal_id=grant.proposal_id,
                 target_repository_root=grant.target_repository_root,
                 status=RealRepoApplyStatus.APPLIED_SUCCESSFULLY.value,
-                summary=f"Successfully applied CODE_PATCH '{grant.code_patch_artifact_id}' to real repository working tree.",
+                summary=(
+                    f"Idempotently recovered already-applied CODE_PATCH '{grant.code_patch_artifact_id}' in real repository working tree."
+                    if idempotent_recovery
+                    else f"Successfully applied CODE_PATCH '{grant.code_patch_artifact_id}' to real repository working tree."
+                ),
                 pre_apply_head=grant.expected_head_hash,
                 post_apply_head=current_head,
                 expected_files=list(grant.expected_changed_files),
@@ -6725,6 +6759,48 @@ class CompanyService:
 
     step_company_work = execute_next_company_work
 
+    def cancel_company_run(
+        self,
+        run_id: str,
+        reason: str = "Cancelled by Human Founder",
+    ) -> CompanyRun:
+        """Deterministically cancel an active or waiting CompanyRun and terminate child subprocesses (Stage 2 DEF-016)."""
+        with self._state_lock:
+            run = self.get_company_run(run_id)
+            if run.state in (
+                CompanyRunState.COMPLETED.value,
+                CompanyRunState.FAILED.value,
+                CompanyRunState.BLOCKED.value,
+                CompanyRunState.CANCELLED.value,
+            ):
+                raise TransitionPolicyError(
+                    f"Cannot cancel CompanyRun '{run_id}': already in terminal state '{run.state}'."
+                )
+            if run.state == CompanyRunState.APPLYING.value:
+                raise TransitionPolicyError(
+                    f"Cannot cancel CompanyRun '{run_id}' while transactional RealRepoApply is actively APPLYING."
+                )
+
+            self._cancelled_runs.add(run_id)
+            killed_count = cancel_subprocesses_for_run(run_id)
+
+            # Mark any in-progress work items as FAILED/stopped cleanly
+            if run.active_plan:
+                for wi in run.active_plan.work_items:
+                    if run.work_item_states.get(wi.work_item_id) == WorkItemState.RUNNING.value:
+                        wi.state = WorkItemState.FAILED.value
+                        run.work_item_states[wi.work_item_id] = WorkItemState.FAILED.value
+
+            clean_reason = (reason or "Cancelled by Human Founder").strip()
+            run.transition_to(CompanyRunState.CANCELLED, error=clean_reason)
+            run.add_event(
+                event_type="RUN_CANCELLED",
+                reason=clean_reason,
+                details={"terminated_subprocesses": killed_count},
+            )
+            self.save_company_run(run)
+            return run
+
     def run_company_until_boundary(
         self,
         run_id: str,
@@ -6736,45 +6812,50 @@ class CompanyService:
         Stops at READY_FOR_HUMAN_APPLY for code workflows (autonomous company cannot approve apply).
         """
         steps = 0
-        while steps < max_steps:
-            run = self.get_company_run(run_id)
-            if run.state in (
-                CompanyRunState.COMPLETED.value,
-                CompanyRunState.FAILED.value,
-                CompanyRunState.BLOCKED.value,
-                CompanyRunState.WAITING_FOR_HUMAN.value,
-                CompanyRunState.READY_FOR_HUMAN_APPLY.value,
-            ):
-                break
-            if run.state != CompanyRunState.RUNNING.value:
-                break
+        with bind_runtime_run_context(run_id):
+            while steps < max_steps:
+                if run_id in self._cancelled_runs or is_runtime_run_cancelled(run_id):
+                    break
+                run = self.get_company_run(run_id)
+                if run.state in (
+                    CompanyRunState.COMPLETED.value,
+                    CompanyRunState.FAILED.value,
+                    CompanyRunState.BLOCKED.value,
+                    CompanyRunState.CANCELLED.value,
+                    CompanyRunState.INTERRUPTED.value,
+                    CompanyRunState.WAITING_FOR_HUMAN.value,
+                    CompanyRunState.READY_FOR_HUMAN_APPLY.value,
+                ):
+                    break
+                if run.state != CompanyRunState.RUNNING.value:
+                    break
 
-            # Inspect ready work
-            completed_ids = {
-                item_id for item_id, st in run.work_item_states.items()
-                if st == WorkItemState.COMPLETED.value
-            }
-            ready_items = select_ready_work_items(run.active_plan, completed_ids, run.work_item_states)
-            if not ready_items:
-                # Check if all completed
-                if all(st == WorkItemState.COMPLETED.value for st in run.work_item_states.values()):
-                    if not run.is_code_workflow:
-                        run.transition_to(CompanyRunState.COMPLETED)
-                        run.add_event("RUN_COMPLETED", reason="All planned non-code work items completed and verified")
-                        self.save_company_run(run)
-                break
+                # Inspect ready work
+                completed_ids = {
+                    item_id for item_id, st in run.work_item_states.items()
+                    if st == WorkItemState.COMPLETED.value
+                }
+                ready_items = select_ready_work_items(run.active_plan, completed_ids, run.work_item_states)
+                if not ready_items:
+                    # Check if all completed
+                    if all(st == WorkItemState.COMPLETED.value for st in run.work_item_states.values()):
+                        if not run.is_code_workflow:
+                            run.transition_to(CompanyRunState.COMPLETED)
+                            run.add_event("RUN_COMPLETED", reason="All planned non-code work items completed and verified")
+                            self.save_company_run(run)
+                    break
 
-            # Execute next unit of work
-            try:
-                self.execute_next_company_work(run_id)
-            except UnsupportedRoleError:
-                # Boundary reached (e.g. Developer or unknown role)
-                break
-            except Exception:
-                # Stop on failure
-                break
+                # Execute next unit of work
+                try:
+                    self.execute_next_company_work(run_id)
+                except UnsupportedRoleError:
+                    # Boundary reached (e.g. Developer or unknown role)
+                    break
+                except Exception:
+                    # Stop on failure or cancellation
+                    break
 
-            steps += 1
+                steps += 1
 
         return self.get_company_run(run_id)
 

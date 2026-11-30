@@ -133,6 +133,8 @@ class CompanyRunState(str, Enum):
     COMPLETED = "COMPLETED"
     BLOCKED = "BLOCKED"
     FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+    INTERRUPTED = "INTERRUPTED"
 
 
 VALID_COMPANY_RUN_TRANSITIONS: Dict[str, Set[str]] = {
@@ -140,6 +142,7 @@ VALID_COMPANY_RUN_TRANSITIONS: Dict[str, Set[str]] = {
         CompanyRunState.PLANNING.value,
         CompanyRunState.FAILED.value,
         CompanyRunState.BLOCKED.value,
+        CompanyRunState.CANCELLED.value,
     },
     CompanyRunState.PLANNING.value: {
         CompanyRunState.PLAN_READY.value,
@@ -147,18 +150,22 @@ VALID_COMPANY_RUN_TRANSITIONS: Dict[str, Set[str]] = {
         CompanyRunState.WAITING_FOR_HUMAN.value,
         CompanyRunState.FAILED.value,
         CompanyRunState.BLOCKED.value,
+        CompanyRunState.CANCELLED.value,
+        CompanyRunState.INTERRUPTED.value,
     },
     CompanyRunState.WAITING_FOR_CLARIFICATION.value: {
         CompanyRunState.PLANNING.value,
         CompanyRunState.RUNNING.value,
         CompanyRunState.BLOCKED.value,
         CompanyRunState.FAILED.value,
+        CompanyRunState.CANCELLED.value,
     },
     CompanyRunState.PLAN_READY.value: {
         CompanyRunState.RUNNING.value,
         CompanyRunState.PLANNING.value,
         CompanyRunState.FAILED.value,
         CompanyRunState.BLOCKED.value,
+        CompanyRunState.CANCELLED.value,
     },
     CompanyRunState.RUNNING.value: {
         CompanyRunState.COMPLETED.value,
@@ -168,26 +175,40 @@ VALID_COMPANY_RUN_TRANSITIONS: Dict[str, Set[str]] = {
         CompanyRunState.PLANNING.value,
         CompanyRunState.BLOCKED.value,
         CompanyRunState.FAILED.value,
+        CompanyRunState.CANCELLED.value,
+        CompanyRunState.INTERRUPTED.value,
     },
     CompanyRunState.WAITING_FOR_HUMAN.value: {
         CompanyRunState.RUNNING.value,
         CompanyRunState.PLANNING.value,
+        CompanyRunState.WAITING_FOR_CLARIFICATION.value,
         CompanyRunState.BLOCKED.value,
         CompanyRunState.FAILED.value,
+        CompanyRunState.CANCELLED.value,
     },
     CompanyRunState.READY_FOR_HUMAN_APPLY.value: {
         CompanyRunState.APPLYING.value,
         CompanyRunState.BLOCKED.value,
         CompanyRunState.FAILED.value,
+        CompanyRunState.CANCELLED.value,
     },
     CompanyRunState.APPLYING.value: {
         CompanyRunState.COMPLETED.value,
         CompanyRunState.BLOCKED.value,
         CompanyRunState.FAILED.value,
+        CompanyRunState.INTERRUPTED.value,
+    },
+    CompanyRunState.INTERRUPTED.value: {
+        CompanyRunState.RUNNING.value,
+        CompanyRunState.PLANNING.value,
+        CompanyRunState.FAILED.value,
+        CompanyRunState.BLOCKED.value,
+        CompanyRunState.CANCELLED.value,
     },
     CompanyRunState.COMPLETED.value: set(),
     CompanyRunState.BLOCKED.value: set(),
     CompanyRunState.FAILED.value: set(),
+    CompanyRunState.CANCELLED.value: set(),
 }
 
 
@@ -804,6 +825,7 @@ class CompanyRun:
             CompanyRunState.COMPLETED.value,
             CompanyRunState.FAILED.value,
             CompanyRunState.BLOCKED.value,
+            CompanyRunState.CANCELLED.value,
         ):
             self.completed_at = _utc_now_iso()
             if self.execution_telemetry and isinstance(self.execution_telemetry, dict):

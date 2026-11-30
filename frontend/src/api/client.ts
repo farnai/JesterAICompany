@@ -15,6 +15,8 @@ import type {
 } from '../types/company'
 
 const API_BASE = '/api'
+export const DEFAULT_TIMEOUT_MS = 15000
+export const SYNC_OPERATION_TIMEOUT_MS = 90000
 
 export class ApiError extends Error {
   status: number
@@ -46,11 +48,15 @@ function getSessionAuthHeader(): Record<string, string> {
   return {}
 }
 
-async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
+async function request<T>(
+  endpoint: string,
+  options?: RequestInit,
+  timeoutOverrideMs?: number
+): Promise<T> {
   const url = `${API_BASE}${endpoint}`
   const isTest = (globalThis as any).process?.env?.NODE_ENV === 'test' || typeof window === 'undefined'
   const controller = new AbortController()
-  const timeoutMs = isTest ? 100 : 10000
+  const timeoutMs = isTest ? 100 : (timeoutOverrideMs ?? DEFAULT_TIMEOUT_MS)
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
 
   const csrfToken = getCsrfToken()
@@ -183,19 +189,68 @@ export const api = {
       body: JSON.stringify({ reason }),
     }),
   applyCompanyRun: (runId: string, proposalId?: string, grantId?: string) =>
-    request<{ status: string; result: any; run: CompanyRun }>(`/company-runs/${runId}/apply`, {
-      method: 'POST',
-      body: JSON.stringify({ proposal_id: proposalId, grant_id: grantId }),
-    }),
+    request<{ status: string; result: any; run: CompanyRun }>(
+      `/company-runs/${runId}/apply`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ proposal_id: proposalId, grant_id: grantId }),
+      },
+      SYNC_OPERATION_TIMEOUT_MS
+    ),
   submitClarification: (
     runId: string,
     response: string,
     author: string = 'Human Founder'
   ) =>
-    request<{ status: string; run: CompanyRun }>(`/company-runs/${runId}/clarify`, {
-      method: 'POST',
-      body: JSON.stringify({ response, author }),
-    }),
+    request<{ status: string; run: CompanyRun }>(
+      `/company-runs/${runId}/clarify`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ response, author }),
+      },
+      SYNC_OPERATION_TIMEOUT_MS
+    ),
+  approveDesignConcept: (
+    runId: string,
+    payload: {
+      concept_id: string
+      founder_id?: string
+      notes?: string
+      html_prototype_sha256?: string
+      ux_spec_sha256?: string
+      auto_run?: boolean
+    }
+  ) =>
+    request<{ status: string; approval: Record<string, any>; founder_decision_id?: string; run: CompanyRun }>(
+      `/company-runs/${runId}/design-approval`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      SYNC_OPERATION_TIMEOUT_MS
+    ),
+  rejectDesignConcepts: (
+    runId: string,
+    reason: string = 'Rejected by Human Founder',
+    requestRevisions: boolean = false
+  ) =>
+    request<{ status: string; run: CompanyRun }>(
+      `/company-runs/${runId}/design-reject`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason, request_revisions: requestRevisions }),
+      },
+      SYNC_OPERATION_TIMEOUT_MS
+    ),
+  cancelCompanyRun: (runId: string, reason: string = 'Cancelled by Human Founder') =>
+    request<{ status: string; run: CompanyRun }>(
+      `/company-runs/${runId}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      },
+      SYNC_OPERATION_TIMEOUT_MS
+    ),
 
   // 7. Tasks
   getTasks: (projectId?: string) => {
@@ -249,14 +304,18 @@ export const api = {
     projectId?: string,
     taskId?: string
   ) =>
-    request<ChatResponse>('/chat', {
-      method: 'POST',
-      body: JSON.stringify({
-        content,
-        sender_role: senderRole,
-        project_id: projectId,
-        task_id: taskId,
-      }),
-    }),
+    request<ChatResponse>(
+      '/chat',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          content,
+          sender_role: senderRole,
+          project_id: projectId,
+          task_id: taskId,
+        }),
+      },
+      SYNC_OPERATION_TIMEOUT_MS
+    ),
 }
 

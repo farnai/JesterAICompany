@@ -52,9 +52,20 @@ def is_run_actively_executing(run_id: str) -> bool:
     with _ACTIVE_WORKERS_LOCK:
         return run_id in ACTIVE_RUN_WORKERS
 
+from .authority import FounderDecisionType
 from .context import CompanyObjective
 from .core import TaskStatus
-from .orchestrator import CompanyRun, CompanyRunState, WorkItemState
+from .design_approval import (
+    DesignApprovalError,
+    FounderDesignApproval,
+)
+from .orchestrator import (
+    CompanyRun,
+    CompanyRunState,
+    TransitionPolicyError,
+    WorkItemState,
+)
+from .runtime import bind_runtime_run_context
 from .project import (
     Project as RepositoryProject,
     RepositoryPolicy,
@@ -277,6 +288,23 @@ def enrich_company_run_data(run: CompanyRun, service: CompanyService) -> Dict[st
     run_dict["recovery_summary"] = recovery_summary
     run_dict["recovery_checkpoint"] = getattr(run, "recovery_checkpoint", None)
     run_dict["recovery_history"] = getattr(run, "recovery_history", [])
+
+    # 8. Visual design concepts for Founder Design Approval UI (Stage 2 DEF-009)
+    design_concepts: List[Dict[str, Any]] = []
+    if getattr(run, "active_plan", None):
+        for wi in run.active_plan.work_items:
+            if (wi.role or "").strip().lower() == "ux" and wi.task_id:
+                try:
+                    ux_t = service.get_task(wi.task_id)
+                    if ux_t and ux_t.result and isinstance(ux_t.result.details, dict):
+                        raw_concepts = ux_t.result.details.get("concepts", [])
+                        if isinstance(raw_concepts, list):
+                            for c in raw_concepts:
+                                if isinstance(c, dict) and c.get("concept_id"):
+                                    design_concepts.append(dict(c))
+                except Exception:
+                    pass
+    run_dict["design_concepts"] = design_concepts
     return run_dict
 
 
@@ -919,7 +947,10 @@ class ControlCenterHandler(BaseHTTPRequestHandler):
         if path == "/api/company-runs/active":
             runs = self.service.list_company_runs()
             if runs:
-                active_runs = [r for r in runs if r.state not in ("COMPLETED", "FAILED", "BLOCKED")]
+                active_runs = [
+                    r for r in runs
+                    if r.state not in ("COMPLETED", "FAILED", "BLOCKED", "CANCELLED")
+                ]
                 target_run = active_runs[-1] if active_runs else runs[-1]
                 self._send_json(HTTPStatus.OK, enrich_company_run_data(target_run, self.service))
             else:
@@ -1199,7 +1230,7 @@ class ControlCenterHandler(BaseHTTPRequestHandler):
                 self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc))
             return
 
-        # 6. Create & Execute Company Run: POST /api/company-runs (STEP 21 & STEP 22C)
+        # 6. Create & Execute Company Run: POST /api/company-runs (STEP 21, STEP 22C & Stage 2 DEF-015)
         if path == "/api/company-runs":
             title = payload.get("title")
             if not title:
@@ -1220,77 +1251,91 @@ class ControlCenterHandler(BaseHTTPRequestHandler):
                 if proj and proj.repository:
                     target_repository = proj.repository.root_path
 
-            # Duplicate / concurrent run safety: ensure no run is actively planning or executing
-            active_executing = [
-                r for r in self.service.list_company_runs()
-                if (r.project_id == project_id or not project_id)
-                and r.state in (
-                    CompanyRunState.PLANNING.value,
-                    CompanyRunState.RUNNING.value,
-                    CompanyRunState.APPLYING.value,
-                )
-            ]
-            if active_executing:
-                self._send_error_json(
-                    HTTPStatus.CONFLICT,
-                    f"A company run '{active_executing[0].run_id}' is already actively executing (state: {active_executing[0].state}). Please wait for it to complete or reach a human approval boundary.",
-                )
-                return
+            def _run_lifecycle(r_id: str) -> None:
+                try:
+                    with bind_runtime_run_context(r_id):
+                        # Step 1: CEO planning (CREATED -> PLANNING -> PLAN_READY or WAITING_FOR_CLARIFICATION)
+                        planned_run = self.service.plan_company_run(r_id)
+                        if planned_run.state in (
+                            CompanyRunState.WAITING_FOR_CLARIFICATION.value,
+                            CompanyRunState.CANCELLED.value,
+                        ):
+                            return
+                        # Step 2: Start execution (PLAN_READY -> RUNNING)
+                        self.service.start_company_run(r_id)
+                        # Step 3: Run specialist DAG until boundary
+                        self.service.run_company_until_boundary(r_id, max_steps=10)
+                except Exception as exc:
+                    logger.error(
+                        "Lifecycle execution failed for company run %s: %s",
+                        r_id,
+                        exc,
+                        exc_info=True,
+                    )
+                    try:
+                        failed_run = self.service.get_company_run(r_id)
+                        if failed_run.state not in (
+                            CompanyRunState.FAILED.value,
+                            CompanyRunState.BLOCKED.value,
+                            CompanyRunState.COMPLETED.value,
+                            CompanyRunState.CANCELLED.value,
+                        ):
+                            failed_run.transition_to(CompanyRunState.FAILED, error=str(exc))
+                            failed_run.add_event(
+                                event_type="RUN_FAILED",
+                                reason=f"Lifecycle execution failed: {exc}",
+                            )
+                            self.service.save_company_run(failed_run)
+                    except Exception:
+                        pass
+                finally:
+                    unregister_active_worker(r_id)
 
-            objective = CompanyObjective(
-                id=f"obj_{uuid.uuid4().hex[:8]}",
-                title=title,
-                description=description,
-                constraints=constraints,
-                acceptance_criteria=acceptance_criteria,
-                target_repository=target_repository,
-                project_id=project_id,
-            )
+            # Atomic check-then-act mutex eliminating concurrent TOCTOU race (DEF-015)
+            lifecycle_lock = getattr(self, "run_lifecycle_lock", None)
+            if lifecycle_lock is None:
+                lifecycle_lock = _ACTIVE_WORKERS_LOCK
 
             try:
-                run = self.service.create_company_run(
-                    objective=objective,
-                    project_id=project_id,
-                )
+                with lifecycle_lock:
+                    active_executing = [
+                        r for r in self.service.list_company_runs()
+                        if (r.project_id == project_id or not project_id)
+                        and (
+                            r.state in (
+                                CompanyRunState.PLANNING.value,
+                                CompanyRunState.RUNNING.value,
+                                CompanyRunState.APPLYING.value,
+                            )
+                            or is_run_actively_executing(r.run_id)
+                        )
+                    ]
+                    if active_executing:
+                        self._send_error_json(
+                            HTTPStatus.CONFLICT,
+                            f"A company run '{active_executing[0].run_id}' is already actively executing (state: {active_executing[0].state}). Please wait for it to complete or reach a human approval boundary.",
+                        )
+                        return
+
+                    objective = CompanyObjective(
+                        id=f"obj_{uuid.uuid4().hex[:8]}",
+                        title=title,
+                        description=description,
+                        constraints=constraints,
+                        acceptance_criteria=acceptance_criteria,
+                        target_repository=target_repository,
+                        project_id=project_id,
+                    )
+
+                    run = self.service.create_company_run(
+                        objective=objective,
+                        project_id=project_id,
+                    )
+
+                    if auto_run:
+                        register_active_worker(run.run_id)
 
                 if auto_run:
-                    register_active_worker(run.run_id)
-
-                    def _run_lifecycle(r_id: str) -> None:
-                        try:
-                            # Step 1: CEO planning (CREATED -> PLANNING -> PLAN_READY or WAITING_FOR_CLARIFICATION)
-                            planned_run = self.service.plan_company_run(r_id)
-                            if planned_run.state == CompanyRunState.WAITING_FOR_CLARIFICATION.value:
-                                return
-                            # Step 2: Start execution (PLAN_READY -> RUNNING)
-                            self.service.start_company_run(r_id)
-                            # Step 3: Run specialist DAG until boundary
-                            self.service.run_company_until_boundary(r_id, max_steps=10)
-                        except Exception as exc:
-                            logger.error(
-                                "Lifecycle execution failed for company run %s: %s",
-                                r_id,
-                                exc,
-                                exc_info=True,
-                            )
-                            try:
-                                failed_run = self.service.get_company_run(r_id)
-                                if failed_run.state not in (
-                                    CompanyRunState.FAILED.value,
-                                    CompanyRunState.BLOCKED.value,
-                                    CompanyRunState.COMPLETED.value,
-                                ):
-                                    failed_run.transition_to(CompanyRunState.FAILED, error=str(exc))
-                                    failed_run.add_event(
-                                        event_type="RUN_FAILED",
-                                        reason=f"Lifecycle execution failed: {exc}",
-                                    )
-                                    self.service.save_company_run(failed_run)
-                            except Exception:
-                                pass
-                        finally:
-                            unregister_active_worker(r_id)
-
                     if sync_exec:
                         _run_lifecycle(run.run_id)
                         run = self.service.get_company_run(run.run_id)
@@ -1391,14 +1436,18 @@ class ControlCenterHandler(BaseHTTPRequestHandler):
                 try:
                     def _resume_lifecycle(r_id: str, resp: str, auth: str) -> None:
                         try:
-                            resumed_run = self.service.submit_founder_clarification(
-                                run_id=r_id,
-                                response=resp,
-                                author=auth,
-                            )
-                            if resumed_run.state == CompanyRunState.PLAN_READY.value and auto_run:
-                                self.service.start_company_run(r_id)
-                                self.service.run_company_until_boundary(r_id, max_steps=10)
+                            with bind_runtime_run_context(r_id):
+                                resumed_run = self.service.submit_founder_clarification(
+                                    run_id=r_id,
+                                    response=resp,
+                                    author=auth,
+                                )
+                                if auto_run:
+                                    if resumed_run.state == CompanyRunState.PLAN_READY.value:
+                                        self.service.start_company_run(r_id)
+                                        self.service.run_company_until_boundary(r_id, max_steps=10)
+                                    elif resumed_run.state == CompanyRunState.RUNNING.value:
+                                        self.service.run_company_until_boundary(r_id, max_steps=10)
                         except Exception as exc:
                             logger.error("Resume lifecycle failed for run %s: %s", r_id, exc, exc_info=True)
 
@@ -1411,13 +1460,19 @@ class ControlCenterHandler(BaseHTTPRequestHandler):
                             response=str(response_text).strip(),
                             author=author,
                         )
-                        if auto_run and run.state == CompanyRunState.PLAN_READY.value:
+                        if auto_run and run.state in (
+                            CompanyRunState.PLAN_READY.value,
+                            CompanyRunState.RUNNING.value,
+                        ):
                             register_active_worker(run_id)
+                            needs_start = (run.state == CompanyRunState.PLAN_READY.value)
 
-                            def _resume_worker(r_id: str) -> None:
+                            def _resume_worker(r_id: str, should_start: bool) -> None:
                                 try:
-                                    self.service.start_company_run(r_id)
-                                    self.service.run_company_until_boundary(r_id, max_steps=10)
+                                    with bind_runtime_run_context(r_id):
+                                        if should_start:
+                                            self.service.start_company_run(r_id)
+                                        self.service.run_company_until_boundary(r_id, max_steps=10)
                                 except Exception as exc:
                                     logger.error("Resume lifecycle failed for run %s: %s", r_id, exc, exc_info=True)
                                 finally:
@@ -1425,7 +1480,7 @@ class ControlCenterHandler(BaseHTTPRequestHandler):
 
                             worker = threading.Thread(
                                 target=_resume_worker,
-                                args=(run_id,),
+                                args=(run_id, needs_start),
                                 daemon=True,
                                 name=f"Worker-Resume-{run_id}",
                             )
@@ -1437,6 +1492,204 @@ class ControlCenterHandler(BaseHTTPRequestHandler):
                     })
                 except Exception as exc:
                     self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc))
+                return
+
+        # 10b. Founder Design Approval: POST /api/company-runs/{run_id}/design-approval (Stage 2 DEF-009)
+        if path.startswith("/api/company-runs/") and path.endswith("/design-approval"):
+            parts = path.split("/")
+            if len(parts) == 5:
+                run_id = parts[3]
+                auto_run = payload.get("auto_run", True)
+                sync_exec = payload.get("sync", False)
+                founder_id = str(payload.get("founder_id") or payload.get("approver") or "Human Founder").strip()
+                notes = payload.get("notes")
+
+                try:
+                    target_run = self.service.get_company_run(run_id)
+                except Exception as exc:
+                    self._send_error_json(HTTPStatus.NOT_FOUND, f"Company run '{run_id}' not found: {exc}")
+                    return
+
+                if target_run.state != CompanyRunState.WAITING_FOR_HUMAN.value:
+                    self._send_error_json(
+                        HTTPStatus.CONFLICT,
+                        f"CompanyRun '{run_id}' is in state '{target_run.state}', expected 'WAITING_FOR_HUMAN' for design approval.",
+                    )
+                    return
+
+                try:
+                    approval_obj: Optional[FounderDesignApproval] = None
+                    if isinstance(payload.get("approval"), dict):
+                        approval_obj = FounderDesignApproval.from_dict(payload["approval"])
+                    else:
+                        concept_id = str(payload.get("concept_id") or "").strip()
+                        if not concept_id:
+                            self._send_error_json(
+                                HTTPStatus.BAD_REQUEST,
+                                "Field 'concept_id' (or 'approval' object) is required for design approval.",
+                            )
+                            return
+
+                        # Resolve matching concept from UX task results so hashes are authoritatively bound
+                        matched_concept: Optional[Dict[str, Any]] = None
+                        ux_task_id = str(payload.get("task_id") or "")
+                        if target_run.active_plan:
+                            for wi in target_run.active_plan.work_items:
+                                if (wi.role or "").strip().lower() == "ux" and wi.task_id:
+                                    try:
+                                        ux_t = self.service.get_task(wi.task_id)
+                                        if ux_t and ux_t.result and isinstance(ux_t.result.details, dict):
+                                            for rc in ux_t.result.details.get("concepts", []) or []:
+                                                if isinstance(rc, dict) and rc.get("concept_id") == concept_id:
+                                                    matched_concept = rc
+                                                    ux_task_id = ux_task_id or ux_t.id
+                                                    break
+                                    except Exception:
+                                        pass
+                                if matched_concept:
+                                    break
+
+                        html_sha = str(
+                            payload.get("html_prototype_sha256")
+                            or (matched_concept.get("html_sha256") if matched_concept else "")
+                            or ""
+                        ).strip()
+                        spec_sha = str(
+                            payload.get("ux_spec_sha256")
+                            or (matched_concept.get("spec_sha256") if matched_concept else "")
+                            or ""
+                        ).strip()
+                        if not html_sha or not spec_sha:
+                            self._send_error_json(
+                                HTTPStatus.BAD_REQUEST,
+                                f"Cannot verify design concept '{concept_id}': missing 'html_prototype_sha256' or 'ux_spec_sha256'.",
+                            )
+                            return
+
+                        package_id = str(
+                            payload.get("package_id")
+                            or target_run.design_proposal_package_id
+                            or f"pkg_{run_id}"
+                        )
+                        target_proj = target_run.project_id or target_run.objective.project_id or "prj_default"
+                        approval_obj = FounderDesignApproval(
+                            approval_id=f"dapp_{uuid.uuid4().hex[:10]}",
+                            project_id=target_proj,
+                            run_id=run_id,
+                            task_id=ux_task_id or f"task_{run_id}_ux",
+                            package_id=package_id,
+                            concept_id=concept_id,
+                            founder_id=founder_id,
+                            html_prototype_sha256=html_sha,
+                            ux_spec_sha256=spec_sha,
+                            desktop_preview_sha256=(
+                                payload.get("desktop_preview_sha256")
+                                or (matched_concept.get("desktop_preview_sha256") if matched_concept else None)
+                            ),
+                            mobile_preview_sha256=(
+                                payload.get("mobile_preview_sha256")
+                                or (matched_concept.get("mobile_preview_sha256") if matched_concept else None)
+                            ),
+                            notes=notes,
+                        )
+
+                    # Record authenticated FounderDecision (distinct from ProtectedOperationGrant!)
+                    auth_session_id = self.service.founder_authenticator.issue_session(actor=founder_id)
+                    founder_decision = self.service.record_founder_decision(
+                        decision_type=FounderDecisionType.DESIGN_APPROVAL,
+                        run_id=run_id,
+                        subject_artifact_id=approval_obj.concept_id,
+                        subject_sha256=approval_obj.approval_sha256,
+                        actor=founder_id,
+                        auth_session_id=auth_session_id,
+                        decision_payload={
+                            "approval_id": approval_obj.approval_id,
+                            "concept_id": approval_obj.concept_id,
+                            "package_id": approval_obj.package_id,
+                        },
+                    )
+
+                    run = self.service.submit_founder_design_approval(run_id, approval_obj)
+
+                    if auto_run and run.state == CompanyRunState.RUNNING.value:
+                        if sync_exec:
+                            with bind_runtime_run_context(run_id):
+                                self.service.run_company_until_boundary(run_id, max_steps=10)
+                            run = self.service.get_company_run(run_id)
+                        else:
+                            register_active_worker(run_id)
+
+                            def _design_resume_worker(r_id: str) -> None:
+                                try:
+                                    with bind_runtime_run_context(r_id):
+                                        self.service.run_company_until_boundary(r_id, max_steps=10)
+                                except Exception as exc:
+                                    logger.error("Design approval resume failed for run %s: %s", r_id, exc, exc_info=True)
+                                finally:
+                                    unregister_active_worker(r_id)
+
+                            threading.Thread(
+                                target=_design_resume_worker,
+                                args=(run_id,),
+                                daemon=True,
+                                name=f"Worker-DesignResume-{run_id}",
+                            ).start()
+
+                    self._send_json(HTTPStatus.OK, {
+                        "status": "DESIGN_APPROVED",
+                        "approval": approval_obj.to_dict(),
+                        "founder_decision_id": founder_decision.decision_id,
+                        "run": enrich_company_run_data(run, self.service),
+                    })
+                except DesignApprovalError as exc:
+                    self._send_error_json(HTTPStatus.BAD_REQUEST, str(exc))
+                except TransitionPolicyError as exc:
+                    self._send_error_json(HTTPStatus.CONFLICT, str(exc))
+                except Exception as exc:
+                    self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc))
+                return
+
+        # 10c. Founder Design Reject: POST /api/company-runs/{run_id}/design-reject (Stage 2 DEF-009)
+        if path.startswith("/api/company-runs/") and path.endswith("/design-reject"):
+            parts = path.split("/")
+            if len(parts) == 5:
+                run_id = parts[3]
+                reason = payload.get("reason") or "Rejected by Human Founder"
+                request_revisions = bool(payload.get("request_revisions", False))
+                try:
+                    run = self.service.reject_founder_design_concepts(
+                        run_id=run_id,
+                        reason=str(reason),
+                        request_revisions=request_revisions,
+                    )
+                    self._send_json(HTTPStatus.OK, {
+                        "status": "DESIGN_REVISION_REQUESTED" if request_revisions else "DESIGN_REJECTED",
+                        "run": enrich_company_run_data(run, self.service),
+                    })
+                except TransitionPolicyError as exc:
+                    self._send_error_json(HTTPStatus.CONFLICT, str(exc))
+                except Exception as exc:
+                    self._send_error_json(HTTPStatus.NOT_FOUND if "not found" in str(exc).lower() else HTTPStatus.INTERNAL_SERVER_ERROR, str(exc))
+                return
+
+        # 10d. Cancel Company Run: POST /api/company-runs/{run_id}/cancel (Stage 2 DEF-016)
+        if path.startswith("/api/company-runs/") and path.endswith("/cancel"):
+            parts = path.split("/")
+            if len(parts) == 5:
+                run_id = parts[3]
+                reason = str(payload.get("reason") or "Cancelled by Human Founder").strip()
+                try:
+                    run = self.service.cancel_company_run(run_id=run_id, reason=reason)
+                    unregister_active_worker(run_id)
+                    self._send_json(HTTPStatus.OK, {
+                        "status": "CANCELLED",
+                        "run": enrich_company_run_data(run, self.service),
+                    })
+                except TransitionPolicyError as exc:
+                    self._send_error_json(HTTPStatus.CONFLICT, str(exc))
+                except Exception as exc:
+                    status_code = HTTPStatus.NOT_FOUND if "not found" in str(exc).lower() else HTTPStatus.INTERNAL_SERVER_ERROR
+                    self._send_error_json(status_code, str(exc))
                 return
 
         # 11. Team Escalation: POST /api/company-runs/{run_id}/escalate (STEP 23B.3)
@@ -1510,12 +1763,15 @@ def create_server(
     resolved_csrf_token = csrf_token.strip() if isinstance(csrf_token, str) and csrf_token.strip() else secrets.token_urlsafe(32)
 
     # Create handler class bound to this service instance
+    server_run_lock = threading.RLock()
+
     class BoundControlCenterHandler(ControlCenterHandler):
         service = svc
         auth_token = resolved_auth_token
         csrf_token = resolved_csrf_token
         allowed_origins = frozenset()
         bound_port = port
+        run_lifecycle_lock = server_run_lock
 
     server = ExclusiveThreadingHTTPServer((host, port), BoundControlCenterHandler)
     actual_port = server.server_address[1]

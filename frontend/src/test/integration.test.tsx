@@ -171,7 +171,7 @@ describe('STEP 6 - 9: Real Company State, Motion, Interactions & Remediation', (
     fireEvent.click(submitBtn)
 
     await waitFor(() => {
-      expect(mockRetry).toHaveBeenCalledWith('task-101', undefined, true)
+      expect(mockRetry).toHaveBeenCalledWith('task-101', undefined, false)
       expect(mockChat).toHaveBeenCalled()
     })
   })

@@ -408,6 +408,8 @@ export interface CompanyRun {
     | 'COMPLETED'
     | 'BLOCKED'
     | 'FAILED'
+    | 'CANCELLED'
+    | 'INTERRUPTED'
     | string
   objective?: CompanyObjective | null
   project_id: string
@@ -477,6 +479,19 @@ export interface CompanyRun {
   // Step 23B.5-A Active Execution vs Persisted Snapshot distinction
   is_active_execution?: boolean
   is_persisted_snapshot?: boolean
+
+  // Stage 2 (DEF-009): Visual Design Approval concepts & record
+  founder_design_approval_id?: string | null
+  founder_design_approval?: Record<string, any> | null
+  design_proposal_package_id?: string | null
+  design_concepts?: Array<{
+    concept_id: string
+    title?: string
+    summary?: string
+    html_sha256?: string
+    spec_sha256?: string
+    recommended?: boolean
+  }>
 
   // Step 23B.5-C Fault-Tolerant Recovery & Checkpointing
   recovery_summary?: RecoverySummary | null
