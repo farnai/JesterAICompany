@@ -6367,7 +6367,7 @@ class CompanyService:
                 task_run = self.execute_research_task(
                     task.id,
                     project_id=proj.id,
-                    workspace_dir=target_ws_dir,
+                    workspace_dir=None,
                     project_knowledge=role_knowledge,
                     context_envelope=envelope,
                 )
