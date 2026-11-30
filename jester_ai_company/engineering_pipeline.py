@@ -26,9 +26,13 @@ Security & Architecture Invariants:
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 from pathlib import Path
+import time
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
+
+logger = logging.getLogger(__name__)
 
 from .core import (
     ALLOWED_HANDOFF_EDGES,
@@ -426,6 +430,7 @@ class EngineeringPipelineAdapter:
         # ----------------------------------------------------------------------
         # 2. Developer Planning Phase (STEP 13A)
         # ----------------------------------------------------------------------
+        dev_mono_start = time.perf_counter()
         plan_task_id = f"task_{run.run_id}_{target_item.work_item_id}_plan"
         plan_task = None
         plan_art = None
@@ -753,6 +758,8 @@ class EngineeringPipelineAdapter:
         # ----------------------------------------------------------------------
         # 5. Application-Owned QA Inspection & Verification (STEP 14A & 14B)
         # ----------------------------------------------------------------------
+        dev_elapsed_seconds = max(0.001, round(time.perf_counter() - dev_mono_start, 3))
+        qa_mono_start = time.perf_counter()
         run.add_event(
             event_type="QA_STARTED",
             work_item_id=target_item.work_item_id,
@@ -1036,7 +1043,8 @@ class EngineeringPipelineAdapter:
         )
         run.employee_summaries.append(qa_summary)
 
-        # Record Developer and QA execution telemetry
+        # Record real Developer and QA execution telemetry (Stage 3 DEF-022 / AUDIT-BUG-10)
+        qa_elapsed_seconds = max(0.001, round(time.perf_counter() - qa_mono_start, 3))
         if run.execution_telemetry and isinstance(run.execution_telemetry, dict):
             try:
                 from .telemetry import RunExecutionTelemetry
@@ -1051,8 +1059,8 @@ class EngineeringPipelineAdapter:
                 t_obj.record_specialist_completion(
                     execution_id=dev_m.execution_id,
                     status="SUCCESS",
-                    duration_seconds=0.15,
-                    model_latency_seconds=0.15,
+                    duration_seconds=dev_elapsed_seconds,
+                    model_latency_seconds=dev_elapsed_seconds,
                     model_invocation_count=1,
                 )
                 qa_m = t_obj.record_specialist_start(
@@ -1060,18 +1068,22 @@ class EngineeringPipelineAdapter:
                     role="qa",
                     phase="verification",
                     work_item_id=target_item.work_item_id,
-                    task_id=qa_exec_art.task_id if qa_exec_art else None,
+                    task_id=qa_verify_task_id,
                 )
                 t_obj.record_specialist_completion(
                     execution_id=qa_m.execution_id,
                     status="SUCCESS",
-                    duration_seconds=0.1,
-                    model_latency_seconds=0.1,
+                    duration_seconds=qa_elapsed_seconds,
+                    model_latency_seconds=qa_elapsed_seconds,
                     model_invocation_count=1,
                 )
                 run.execution_telemetry = t_obj.to_dict()
-            except Exception:
-                pass
+            except Exception as tel_exc:
+                logger.warning(
+                    "Failed to record engineering pipeline telemetry for run '%s': %s",
+                    run.run_id,
+                    tel_exc,
+                )
 
         # Transition CompanyRun to READY_FOR_HUMAN_APPLY
         run.transition_to(CompanyRunState.READY_FOR_HUMAN_APPLY, is_code_workflow=True)

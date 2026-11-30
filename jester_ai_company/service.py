@@ -1850,6 +1850,8 @@ class CompanyService:
         project_id: Optional[str] = None,
         timeout: Optional[float] = 300.0,
         workspace_dir: Optional[Path] = None,
+        project_knowledge: Optional[Sequence[Any]] = None,
+        context_envelope: Optional[ContextEnvelope] = None,
     ) -> TaskRun:
         """Execute a registered PENDING Task assigned to Research Agent (STEP 7).
 
@@ -1875,7 +1877,15 @@ class CompanyService:
                 f"Cannot execute task '{task.id}': Task is assigned to {task.required_roles}, expected exactly ['research']."
             )
 
-        prompt = build_research_execution_prompt(task)
+        resolved_knowledge = list(project_knowledge) if project_knowledge else None
+        if resolved_knowledge is None and context_envelope and context_envelope.project_knowledge:
+            resolved_knowledge = list(context_envelope.project_knowledge)
+
+        prompt = build_research_execution_prompt(
+            task,
+            project_knowledge=resolved_knowledge,
+            context_envelope=context_envelope,
+        )
         return self._execute_specialist_task(
             task=task,
             agent_name="research",
@@ -1993,6 +2003,8 @@ class CompanyService:
         self,
         task_id: str,
         project_id: Optional[str] = None,
+        project_knowledge: Optional[Sequence[Any]] = None,
+        context_envelope: Optional[ContextEnvelope] = None,
     ) -> TaskRun:
         """Execute a registered PENDING Task assigned to Marketing Agent (STEP 12).
 
@@ -2022,9 +2034,15 @@ class CompanyService:
         # 2. Preflight validation & loading of input artifacts (STEP 10, 11 & 12)
         verified_artifacts = self._verify_and_load_input_artifacts(task)
 
+        resolved_knowledge = list(project_knowledge) if project_knowledge else None
+        if resolved_knowledge is None and context_envelope and context_envelope.project_knowledge:
+            resolved_knowledge = list(context_envelope.project_knowledge)
+
         prompt = build_marketing_execution_prompt(
             task,
             verified_artifacts=verified_artifacts if verified_artifacts else None,
+            project_knowledge=resolved_knowledge,
+            context_envelope=context_envelope,
         )
         return self._execute_specialist_task(
             task=task,
@@ -2038,6 +2056,8 @@ class CompanyService:
         task_id: str,
         project_id: Optional[str] = None,
         capability: Optional[str] = None,
+        project_knowledge: Optional[Sequence[Any]] = None,
+        context_envelope: Optional[ContextEnvelope] = None,
     ) -> TaskRun:
         """Execute a registered PENDING Task assigned to QA for planning/audit work (STEP 23B.1).
 
@@ -2088,11 +2108,17 @@ class CompanyService:
         # 3. Preflight validation & loading of input artifacts
         verified_artifacts = self._verify_and_load_input_artifacts(task)
 
+        resolved_knowledge = list(project_knowledge) if project_knowledge else None
+        if resolved_knowledge is None and context_envelope and context_envelope.project_knowledge:
+            resolved_knowledge = list(context_envelope.project_knowledge)
+
         # 4. Construct planning prompt
         prompt = build_qa_planning_execution_prompt(
             task,
             verified_artifacts=verified_artifacts or {},
             capability=cap,
+            project_knowledge=resolved_knowledge,
+            context_envelope=context_envelope,
         )
 
         return self._execute_specialist_task(
@@ -5381,9 +5407,11 @@ class CompanyService:
             max_investigations=run.max_investigations,
             repo_root=target_root,
         )
+        heuristic.decision_source = "HEURISTIC"
 
-        # In production mode for investigable objectives, consult LLM if configured
-        if self.is_production and heuristic.decision == CEODecisionType.INVESTIGATE.value:
+        # Stage 3 DEF-013: In production mode, consult CEO LLM and report exact decision_source
+        # ("MODEL" on validated model output, "FALLBACK" on model error/timeout, "HEURISTIC" when non-production).
+        if self.is_production:
             prompt = build_ceo_evaluation_prompt(
                 objective=run.objective,
                 project_knowledge=project_knowledge,
@@ -5392,6 +5420,7 @@ class CompanyService:
                 investigation_count=run.investigation_count,
                 max_investigations=run.max_investigations,
             )
+            eval_fallback_reason: Optional[str] = None
             try:
                 exec_result = self._execute_readonly_agent(
                     agent_name="ceo",
@@ -5400,11 +5429,21 @@ class CompanyService:
                 )
                 if exec_result.success and exec_result.stdout:
                     try:
-                        return parse_and_validate_ceo_decision(exec_result.stdout)
-                    except Exception:
-                        pass
-            except Exception:
-                pass
+                        parsed_decision = parse_and_validate_ceo_decision(exec_result.stdout)
+                        parsed_decision.decision_source = "MODEL"
+                        parsed_decision.fallback_reason = None
+                        return parsed_decision
+                    except Exception as parse_err:
+                        eval_fallback_reason = f"CEO evaluation output validation failed: {parse_err}"
+                else:
+                    eval_fallback_reason = (
+                        f"CEO evaluation runtime failed (exit_code={exec_result.exit_code}): {exec_result.stderr[:200]}"
+                    )
+            except Exception as exc:
+                eval_fallback_reason = f"CEO evaluation execution exception: {exc}"
+
+            heuristic.decision_source = "FALLBACK"
+            heuristic.fallback_reason = eval_fallback_reason
 
         return heuristic
 
@@ -5420,6 +5459,7 @@ class CompanyService:
             founder_clarifications=run.founder_clarifications,
             repo_root=self.repo_root,
         )
+        heuristic.decision_source = "HEURISTIC"
 
         fallback_reason: Optional[str] = None
         model_error: Optional[str] = None
@@ -5439,10 +5479,14 @@ class CompanyService:
                 )
                 if exec_result.success and exec_result.stdout:
                     try:
-                        return parse_and_validate_team_selection(
+                        parsed_team = parse_and_validate_team_selection(
                             exec_result.stdout,
                             objective=run.objective,
                         )
+                        parsed_team.decision_source = "MODEL"
+                        parsed_team.fallback_activated = False
+                        parsed_team.fallback_reason = None
+                        return parsed_team
                     except Exception as parse_err:
                         fallback_reason = f"Model team selection output validation failed: {parse_err}"
                         model_error = str(parse_err)
@@ -5457,10 +5501,12 @@ class CompanyService:
                 model_error = str(exc)
 
         if fallback_reason:
+            heuristic.decision_source = "FALLBACK"
             heuristic.fallback_activated = True
             heuristic.fallback_reason = fallback_reason
             if run.execution_telemetry and isinstance(run.execution_telemetry, dict):
                 run.execution_telemetry["team_selection_source"] = "HEURISTIC_FALLBACK"
+                run.execution_telemetry["decision_source"] = "FALLBACK"
                 run.execution_telemetry["fallback_reason"] = fallback_reason
             run.add_event(
                 event_type="CEO_TEAM_SELECTION_FALLBACK_ACTIVATED",
@@ -5468,6 +5514,7 @@ class CompanyService:
                 details={
                     "fallback_reason": fallback_reason,
                     "model_error": model_error,
+                    "decision_source": "FALLBACK",
                     "heuristic_roles": heuristic.selected_roles,
                 },
             )
@@ -5479,7 +5526,7 @@ class CompanyService:
         run_id: str,
         decision: CEODecisionResult,
     ) -> List[str]:
-        """Perform safe, read-only autonomous investigation of repository files, tests, and docs (STEP 23B.2)."""
+        """Perform safe, read-only autonomous investigation of repository files, tests, and docs (STEP 23B.2 & DEF-013)."""
         run = self.get_company_run(run_id)
         if run.state == CompanyRunState.CREATED.value:
             run.transition_to(CompanyRunState.PLANNING)
@@ -5507,26 +5554,59 @@ class CompanyService:
         if not target_root:
             target_root = self.repo_root
 
-        # Check for target keywords in backend and tests
+        def _safe_file_excerpt(file_path: Path, rel_label: str) -> str:
+            """Safely read bounded first lines of a non-protected text file."""
+            if is_protected_path(rel_label, protect_company_control=False):
+                return f"Skipped protected file: {rel_label}"
+            try:
+                raw = file_path.read_bytes()
+                if b"\x00" in raw[:1024]:
+                    return f"Inspected binary file: {rel_label} ({len(raw)} bytes)"
+                text = raw[:2048].decode("utf-8", errors="replace")
+                lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+                preview = " | ".join(lines[:3])[:200]
+                total_lines = len(raw.decode("utf-8", errors="replace").splitlines())
+                return f"Inspected file: {rel_label} ({total_lines} lines) — {preview}"
+            except OSError:
+                return f"Inspected file: {rel_label} (unreadable)"
+
+        skip_dirs = {".git", ".runs", ".agents", "node_modules", "__pycache__", ".venv", "dist", "build"}
         targets = decision.investigation_targets or ["backend/app", "docs", "tests"]
-        for target in targets:
-            candidate_file = target_root / target
-            if candidate_file.is_file():
-                findings.append(f"Inspected file: {target}")
-            elif candidate_file.is_dir():
-                findings.append(f"Found directory: {target}")
+        for target in targets[:8]:
+            clean_target = str(target).strip()
+            if not clean_target:
+                continue
+            try:
+                candidate_file = verify_workspace_path(clean_target, target_root)
+            except Exception:
+                candidate_file = None
+
+            if candidate_file is not None and candidate_file.is_file():
+                rel = candidate_file.relative_to(target_root).as_posix()
+                findings.append(_safe_file_excerpt(candidate_file, rel))
+            elif candidate_file is not None and candidate_file.is_dir():
+                entries = sorted(
+                    p.name for p in candidate_file.iterdir()
+                    if p.name not in skip_dirs and not is_protected_path(p.name, protect_company_control=False)
+                )[:8]
+                findings.append(f"Found directory: {clean_target} (entries: {', '.join(entries) or 'empty'})")
             else:
-                term = target.lower()
-                backend_dir = target_root / "backend" / "app"
-                matched_files = []
-                if backend_dir.is_dir():
-                    for py_file in backend_dir.rglob("*.py"):
-                        if term in py_file.name.lower():
-                            matched_files.append(py_file.relative_to(target_root).as_posix())
+                term = clean_target.lower()
+                matched_files: List[Path] = []
+                for p in target_root.rglob("*"):
+                    if any(part in skip_dirs for part in p.relative_to(target_root).parts):
+                        continue
+                    if p.is_file() and term in p.name.lower():
+                        rel = p.relative_to(target_root).as_posix()
+                        if not is_protected_path(rel, protect_company_control=False):
+                            matched_files.append(p)
+                            if len(matched_files) >= 3:
+                                break
                 if matched_files:
-                    findings.append(f"Found matching file: {matched_files[0]}")
+                    rel0 = matched_files[0].relative_to(target_root).as_posix()
+                    findings.append(_safe_file_excerpt(matched_files[0], rel0))
                 else:
-                    findings.append(f"Inspected target not found: {target}")
+                    findings.append(f"Inspected target not found: {clean_target}")
 
         if not findings:
             findings.append(f"Target repository canonical root inspected: {target_root.as_posix()}")
@@ -5567,6 +5647,8 @@ class CompanyService:
         - Fail-closed on error: transition to FAILED with error recorded.
         - Audit events recorded.
         """
+        plan_mono_start = time.perf_counter()
+        ceo_model_invocations = 0
         run = self.get_company_run(run_id)
         if run.state != CompanyRunState.PLANNING.value:
             run.transition_to(CompanyRunState.PLANNING)
@@ -5599,6 +5681,8 @@ class CompanyService:
                 run=run,
                 project_knowledge=ceo_knowledge,
             )
+            if getattr(decision, "decision_source", "HEURISTIC") == "MODEL":
+                ceo_model_invocations += 1
             run.last_ceo_decision = decision.to_dict()
             self.save_company_run(run)
 
@@ -5662,11 +5746,16 @@ class CompanyService:
             self.save_company_run(run)
             return run
 
-        # If EXECUTE: Adaptive Team Selection (STEP 23B.3)
+        # If EXECUTE: Adaptive Team Selection (STEP 23B.3 & Stage 3 DEF-013)
         team_selection = self.select_company_team(run=run, project_knowledge=ceo_knowledge)
         run.team_selection = team_selection.to_dict()
         is_fallback = getattr(team_selection, "fallback_activated", False)
-        source_label = "HEURISTIC_FALLBACK" if is_fallback else "MODEL"
+        source_label = (
+            getattr(team_selection, "decision_source", None)
+            or ("FALLBACK" if is_fallback else ("MODEL" if self.is_production else "HEURISTIC"))
+        )
+        if source_label == "MODEL":
+            ceo_model_invocations += 1
         run.add_event(
             event_type="CEO_TEAM_SELECTED",
             reason=f"CEO selected workforce for {team_selection.task_category} (source: {source_label})",
@@ -5679,6 +5768,7 @@ class CompanyService:
                 "actual_specialist_count": team_selection.actual_specialist_count,
                 "avoidable_delegation_warnings": team_selection.avoidable_delegation_warnings,
                 "source": source_label,
+                "decision_source": source_label,
                 "fallback_reason": getattr(team_selection, "fallback_reason", None),
             },
         )
@@ -5692,6 +5782,7 @@ class CompanyService:
                 project_knowledge=ceo_knowledge,
                 team_selection=team_selection,
             )
+            ceo_model_invocations += 1
         except Exception as exc:
             run.transition_to(CompanyRunState.FAILED, error=str(exc))
             run.add_event(
@@ -5713,13 +5804,14 @@ class CompanyService:
                 "allow_direct_developer": plan.allow_direct_developer,
             },
         )
+        plan_elapsed_seconds = max(0.001, round(time.perf_counter() - plan_mono_start, 3))
         if run.execution_telemetry and isinstance(run.execution_telemetry, dict):
             try:
                 t_obj = RunExecutionTelemetry.from_dict(run.execution_telemetry)
                 t_obj.planned_specialists = list(team_selection.selected_roles)
                 t_obj.specialist_count_planned = team_selection.actual_specialist_count
                 t_obj.status = run.state
-                # Record CEO planning stage telemetry
+                # Record real CEO planning stage telemetry (Stage 3 DEF-013 & DEF-022)
                 ceo_metric = t_obj.record_specialist_start(
                     execution_id=f"exec_ceo_{uuid.uuid4().hex[:6]}",
                     role="ceo",
@@ -5728,16 +5820,17 @@ class CompanyService:
                 t_obj.record_specialist_completion(
                     execution_id=ceo_metric.execution_id,
                     status="SUCCESS",
-                    duration_seconds=0.05,
-                    model_latency_seconds=0.05,
-                    model_invocation_count=0 if is_fallback else 1,
+                    duration_seconds=plan_elapsed_seconds,
+                    model_latency_seconds=plan_elapsed_seconds,
+                    model_invocation_count=ceo_model_invocations,
                 )
                 run.execution_telemetry = t_obj.to_dict()
+                run.execution_telemetry["team_selection_source"] = "HEURISTIC_FALLBACK" if is_fallback else source_label
+                run.execution_telemetry["decision_source"] = source_label
                 if is_fallback:
-                    run.execution_telemetry["team_selection_source"] = "HEURISTIC_FALLBACK"
                     run.execution_telemetry["fallback_reason"] = getattr(team_selection, "fallback_reason", None)
-            except Exception:
-                pass
+            except Exception as tel_exc:
+                logger.warning("Failed to record CEO planning telemetry for run '%s': %s", run.run_id, tel_exc)
         self.save_company_run(run)
         return run
 
@@ -6257,7 +6350,13 @@ class CompanyService:
 
         try:
             if role == "research":
-                task_run = self.execute_research_task(task.id, project_id=proj.id, workspace_dir=target_ws_dir)
+                task_run = self.execute_research_task(
+                    task.id,
+                    project_id=proj.id,
+                    workspace_dir=target_ws_dir,
+                    project_knowledge=role_knowledge,
+                    context_envelope=envelope,
+                )
             elif role == "product":
                 task_run = self.execute_product_task(
                     task.id,
@@ -6273,7 +6372,12 @@ class CompanyService:
                     context_envelope=envelope,
                 )
             elif role == "marketing":
-                task_run = self.execute_marketing_task(task.id, project_id=proj.id)
+                task_run = self.execute_marketing_task(
+                    task.id,
+                    project_id=proj.id,
+                    project_knowledge=role_knowledge,
+                    context_envelope=envelope,
+                )
             elif role == "qa":
                 qa_cap = (target_item.capability or "").strip().lower()
                 if not qa_cap:
@@ -6286,6 +6390,8 @@ class CompanyService:
                     task.id,
                     project_id=proj.id,
                     capability=qa_cap,
+                    project_knowledge=role_knowledge,
+                    context_envelope=envelope,
                 )
             else:
                 raise UnsupportedRoleError(f"Unsupported specialist role '{role}'.")

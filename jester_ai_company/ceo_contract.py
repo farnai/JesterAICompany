@@ -532,6 +532,8 @@ class CEODecisionResult:
     proposed_next_action: str = ""
     clarification_question: Optional[str] = None
     investigation_targets: List[str] = field(default_factory=list)
+    decision_source: str = "HEURISTIC"  # "MODEL" | "HEURISTIC" | "FALLBACK" (DEF-013)
+    fallback_reason: Optional[str] = None
     created_at: str = field(default_factory=_utc_now_iso)
 
     def __post_init__(self) -> None:
@@ -556,6 +558,8 @@ class CEODecisionResult:
             "proposed_next_action": self.proposed_next_action,
             "clarification_question": self.clarification_question,
             "investigation_targets": list(self.investigation_targets),
+            "decision_source": self.decision_source,
+            "fallback_reason": self.fallback_reason,
             "created_at": self.created_at,
         }
 
@@ -608,6 +612,8 @@ class CEODecisionResult:
             proposed_next_action=proposed_action,
             clarification_question=clarification_q,
             investigation_targets=targets,
+            decision_source=str(data.get("decision_source") or "MODEL").strip().upper(),
+            fallback_reason=data.get("fallback_reason"),
             created_at=data.get("created_at") or _utc_now_iso(),
         )
 
@@ -636,6 +642,13 @@ def build_ceo_evaluation_prompt(
         f"ACCEPTANCE CRITERIA: {objective.acceptance_criteria}",
         f"INVESTIGATION BUDGET: {investigation_count}/{max_investigations} used",
     ]
+
+    if project_knowledge:
+        from .knowledge import format_project_knowledge_prompt_block
+        knowledge_text = format_project_knowledge_prompt_block(project_knowledge)
+        if knowledge_text and knowledge_text.strip():
+            prompt_lines.append("")
+            prompt_lines.append(knowledge_text.strip())
 
     if investigation_findings:
         prompt_lines.append("")
@@ -987,6 +1000,7 @@ class TeamSelectionResult:
     enforce_strict_roles: bool = False
     fallback_activated: bool = False
     fallback_reason: Optional[str] = None
+    decision_source: str = "HEURISTIC"  # "MODEL" | "HEURISTIC" | "FALLBACK" (DEF-013)
     evaluated_at: str = field(default_factory=_utc_now_iso)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -1008,6 +1022,7 @@ class TeamSelectionResult:
             "enforce_strict_roles": self.enforce_strict_roles,
             "fallback_activated": self.fallback_activated,
             "fallback_reason": self.fallback_reason,
+            "decision_source": self.decision_source,
             "evaluated_at": self.evaluated_at,
         }
 
@@ -1118,6 +1133,9 @@ class TeamSelectionResult:
             enforce_strict_roles=bool(data.get("enforce_strict_roles", False)),
             fallback_activated=fallback_act,
             fallback_reason=str(fallback_res).strip() if fallback_res else None,
+            decision_source=str(
+                data.get("decision_source") or ("FALLBACK" if fallback_act else "MODEL")
+            ).strip().upper(),
             evaluated_at=data.get("evaluated_at") or _utc_now_iso(),
         )
 
@@ -1131,6 +1149,13 @@ def build_ceo_team_selection_prompt(
     """Build bounded prompt instructing CEO to determine minimum sufficient team."""
     roles_str = ", ".join(f"'{r}'" for r in sorted(RECOGNIZED_MACRO_ROLES) if r != "ceo")
     categories_str = ", ".join(f"'{c.value}'" for c in TaskCategory)
+
+    knowledge_block = ""
+    if project_knowledge:
+        from .knowledge import format_project_knowledge_prompt_block
+        formatted_k = format_project_knowledge_prompt_block(project_knowledge)
+        if formatted_k and formatted_k.strip():
+            knowledge_block = "\n" + formatted_k.strip()
 
     findings_block = ""
     if investigation_findings:
@@ -1158,7 +1183,7 @@ OBJECTIVE:
 Title: {objective.title}
 Description: {objective.description}
 Constraints: {json.dumps(objective.constraints)}
-Criteria: {json.dumps(objective.acceptance_criteria)}{findings_block}{clarifications_block}{founder_roles_block}
+Criteria: {json.dumps(objective.acceptance_criteria)}{knowledge_block}{findings_block}{clarifications_block}{founder_roles_block}
 
 AVAILABLE SPECIALIST ROLES:
 {roles_str}

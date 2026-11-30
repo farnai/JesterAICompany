@@ -21,6 +21,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import os
 from pathlib import Path
 import secrets
 import socket
@@ -1742,6 +1743,7 @@ def create_server(
     auth_token: Optional[str] = None,
     csrf_token: Optional[str] = None,
     allowed_origins: Optional[Iterable[str]] = None,
+    is_production: Optional[bool] = None,
 ) -> ExclusiveThreadingHTTPServer:
     """Factory to create and configure an ExclusiveThreadingHTTPServer with CompanyService bound.
 
@@ -1753,7 +1755,14 @@ def create_server(
             f"Control Center must bind strictly to loopback (127.0.0.1/localhost/::1), got '{host}'."
         )
 
-    svc = service or CompanyService()
+    if service is not None:
+        svc = service
+        if is_production is not None:
+            svc.is_production = bool(is_production)
+    else:
+        env_prod = os.environ.get("JESTER_IS_PRODUCTION", "").strip().lower() in ("1", "true", "yes", "on")
+        effective_prod = bool(is_production) if is_production is not None else env_prod
+        svc = CompanyService(is_production=effective_prod)
     svc.ensure_default_project()
     ensure_default_repository_project(svc)
     if load_history:
@@ -1791,9 +1800,16 @@ def run_control_center(
     port: int = 8500,
     service: Optional[CompanyService] = None,
     open_browser: bool = False,
+    is_production: Optional[bool] = None,
 ) -> None:
     """Run the Control Center server loop."""
-    server = create_server(host=host, port=port, service=service, load_history=True)
+    server = create_server(
+        host=host,
+        port=port,
+        service=service,
+        load_history=True,
+        is_production=is_production,
+    )
     url = f"http://{host}:{port}"
     print("=" * 72)
     print("        JESTER AI COMPANY CONTROL CENTER (STAGE 27)")

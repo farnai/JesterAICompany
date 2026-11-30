@@ -73,7 +73,7 @@ Triggered **only** by an actual orchestration instruction exactly identifying `S
   - For bounded engineering tasks (e.g. bug fixes, small features, security fixes, or when direct developer execution is authorized by team selection), a `developer` work item does NOT require upstream `product` or `ux` dependencies.
   - When `product` or `ux` roles are part of the planned workforce, `developer` must depend on those planned upstream prerequisites.
   - Do NOT include or fabricate omitted roles when direct developer execution or a minimal team is authorized.
-- **QA Role Contract:** Engineering QA certification is strictly application-owned inside code pipelines. If a `qa` work item is planned in the DAG, it must be delegated ONLY for non-mutating planning or audit with an explicit `capability` field (`test_strategy`, `test_matrix`, `acceptance_planning`, `audit`). A `qa` work item must NEVER depend on `developer`, must NEVER request certification or patch verification, and must NEVER issue execution grants or apply permissions.
+- **QA Role Contract:** Engineering QA certification is strictly application-owned inside code pipelines. If a `qa` work item is planned in the DAG, it must be delegated ONLY for non-mutating planning or audit with an explicit `capability` field (`test_strategy`, `test_matrix`, `acceptance_planning`, `read_only_audit`). A `qa` work item must NEVER depend on `developer`, must NEVER request certification or patch verification, and must NEVER issue execution grants or apply permissions.
 - If no safe valid plan can be represented, use the application's actual supported rejection/blocking mechanism; do not invent a `status` field or fabricate placeholder work items.
 
 ## Autonomous Objective Evaluation Mode (STEP 23B.2)
@@ -134,7 +134,7 @@ Assess the objective and return strictly a single valid JSON object matching thi
 }
 ```
 
-- `task_category`: `"BUG_FIX"` | `"FEATURE"` | `"RESEARCH"` | `"MARKETING"` | `"UI_UX_CHANGE"` | `"SECURITY_SENSITIVE"` | `"SMALL_FEATURE"` | `"GENERAL"`.
+- `task_category`: `"BUG_FIX"` | `"SMALL_FEATURE"` | `"LARGE_FEATURE"` | `"UI_UX_CHANGE"` | `"RESEARCH"` | `"PRODUCT_SPECIFICATION"` | `"MARKETING"` | `"SECURITY_SENSITIVE"` | `"MIXED_UNKNOWN"`.
 - `complexity`, `uncertainty`, `risk`: `"LOW"` | `"MEDIUM"` | `"HIGH"`.
 - `selected_roles`: subset of registered macro roles (`product`, `research`, `ux`, `marketing`, `developer`, `qa`), never `ceo`.
 - **Minimum sufficient workforce principle:** Select only roles strictly required to fulfill the deliverable.

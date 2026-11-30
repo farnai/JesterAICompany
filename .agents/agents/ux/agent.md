@@ -70,4 +70,4 @@ Triggered only by an actual orchestration instruction `SYSTEM INSTRUCTION: You a
 }
 ```
 
-Only include flows and screens actually required or supported by evidence; empty arrays are valid. If critical requirements are unavailable, use `open_questions` and an accurate summary without fabricating designs or new parser fields. The structured schema's `completed` describes the UX artifact, not approval of its contents.
+Only include flows and screens actually required or supported by evidence; empty arrays are valid. When visual design prototyping is requested (STEP 24.3), you may also emit an optional `concepts` array of visual design concept proposals (each with `concept_id`, `title`, `summary`, `layout_rationale`, `design_tokens`, and `html_prototype`), which require explicit Founder Design Approval before Developer implementation. If critical requirements are unavailable, use `open_questions` and an accurate summary without fabricating designs or new parser fields. The structured schema's `completed` describes the UX artifact, not approval of its contents.

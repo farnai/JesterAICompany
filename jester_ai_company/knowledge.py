@@ -629,12 +629,12 @@ class ProjectKnowledgeCatalog:
         }
         selected.sort(key=lambda s: authority_rank.get(s.authority, 99))
 
-        all_selected = mandatory_sources + selected
-        if policy.max_sources and len(all_selected) > policy.max_sources:
-            mandatory_set = {s.source_id for s in mandatory_sources}
-            non_mandatory = [s for s in selected if s.source_id not in mandatory_set]
-            remaining_slots = max(0, policy.max_sources - len(mandatory_sources))
-            all_selected = mandatory_sources + non_mandatory[:remaining_slots]
+        # Deduplicate while keeping mandatory sources first, then strictly enforce max_sources (DEF-019)
+        mandatory_set = {s.source_id for s in mandatory_sources}
+        non_mandatory = [s for s in selected if s.source_id not in mandatory_set]
+        all_selected = mandatory_sources + non_mandatory
+        if policy.max_sources and policy.max_sources > 0 and len(all_selected) > policy.max_sources:
+            all_selected = all_selected[: policy.max_sources]
 
         return all_selected
 

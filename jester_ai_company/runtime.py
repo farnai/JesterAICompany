@@ -116,6 +116,15 @@ class InvalidAgentError(AntigravityRuntimeError, ValueError):
     pass
 
 
+class PromptBudgetExceededError(AntigravityRuntimeError, ValueError):
+    """Raised fail-closed when a prompt exceeds safe delivery budget instead of silently truncating (DEF-018)."""
+    pass
+
+
+MAX_CLI_ARG_PROMPT_LEN: int = 28000
+MAX_TOTAL_PROMPT_LEN: int = 250000
+
+
 def kill_process_tree(pid: int) -> bool:
     """Safely terminate a process and all of its child processes across platforms (Stage 2 DEF-025).
 
@@ -245,6 +254,8 @@ class AntigravityRuntime:
         agent: str,
         prompt: str,
         workspace_dir: Optional[Path] = None,
+        *,
+        use_stdin: bool = False,
     ) -> List[str]:
         """Construct the verified agy command argument array.
 
@@ -254,6 +265,11 @@ class AntigravityRuntime:
         permission model. Formal permissions and access boundaries remain tracked as
         deferred capabilities in BACKLOG.md.
 
+        DEF-018: Never silently truncate prompts at 28,000 chars (which drops trailing
+        JSON output schemas). Prompts > MAX_CLI_ARG_PROMPT_LEN must be delivered via
+        stdin (`use_stdin=True`) up to MAX_TOTAL_PROMPT_LEN, or fail closed with
+        PromptBudgetExceededError.
+
         The executable is strictly 'agy'; user input cannot alter binary or flags.
         """
         validated_agent = self.validate_agent(agent)
@@ -261,13 +277,34 @@ class AntigravityRuntime:
         if not cleaned_prompt:
             raise ValueError("Prompt must not be empty.")
 
-        max_cli_prompt_len = 28000
-        if len(cleaned_prompt) > max_cli_prompt_len:
-            cleaned_prompt = cleaned_prompt[:max_cli_prompt_len]
+        if len(cleaned_prompt) > MAX_TOTAL_PROMPT_LEN:
+            raise PromptBudgetExceededError(
+                f"Prompt length ({len(cleaned_prompt)} chars) exceeds hard maximum budget "
+                f"({MAX_TOTAL_PROMPT_LEN} chars). Refusing to silently truncate output schema."
+            )
 
         target_workspace = (
             Path(workspace_dir).resolve() if workspace_dir is not None else self.repo_root
         )
+
+        if use_stdin:
+            return [
+                "agy",
+                "--add-dir",
+                str(target_workspace),
+                "--agent",
+                validated_agent,
+                "--dangerously-skip-permissions",
+                "--print",
+                "--input-format",
+                "text",
+            ]
+
+        if len(cleaned_prompt) > MAX_CLI_ARG_PROMPT_LEN:
+            raise PromptBudgetExceededError(
+                f"Prompt length ({len(cleaned_prompt)} chars) exceeds Windows CLI argument limit "
+                f"({MAX_CLI_ARG_PROMPT_LEN} chars) when use_stdin=False. Use stdin delivery instead of truncation."
+            )
 
         return [
             "agy",
@@ -301,7 +338,22 @@ class AntigravityRuntime:
             AgentExecutionResult containing stdout, stderr, exit code, duration, and success flag.
         """
         validated_agent = self.validate_agent(agent)
-        cmd = self.build_command(validated_agent, prompt, workspace_dir=workspace_dir)
+        cleaned_prompt = (prompt or "").strip()
+        if not cleaned_prompt:
+            raise ValueError("Prompt must not be empty.")
+        if len(cleaned_prompt) > MAX_TOTAL_PROMPT_LEN:
+            raise PromptBudgetExceededError(
+                f"Prompt length ({len(cleaned_prompt)} chars) exceeds hard maximum budget "
+                f"({MAX_TOTAL_PROMPT_LEN} chars). Refusing to silently truncate output schema."
+            )
+
+        use_stdin = len(cleaned_prompt) > MAX_CLI_ARG_PROMPT_LEN
+        cmd = self.build_command(
+            validated_agent,
+            cleaned_prompt,
+            workspace_dir=workspace_dir,
+            use_stdin=use_stdin,
+        )
         exec_timeout = float(timeout) if timeout is not None else self.default_timeout
         target_cwd = (
             str(workspace_dir.resolve()) if workspace_dir is not None else str(self.repo_root)
@@ -337,20 +389,25 @@ class AntigravityRuntime:
             proc = None
             try:
                 # Strictly NO shell=True; invoked as argument array
-                proc = subprocess.Popen(
-                    cmd,
-                    cwd=target_cwd,
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    shell=False,
-                )
+                popen_kwargs: Dict[str, Any] = {
+                    "cwd": target_cwd,
+                    "env": env,
+                    "stdout": subprocess.PIPE,
+                    "stderr": subprocess.PIPE,
+                    "text": True,
+                    "encoding": "utf-8",
+                    "errors": "replace",
+                    "shell": False,
+                }
+                if use_stdin:
+                    popen_kwargs["stdin"] = subprocess.PIPE
+                proc = subprocess.Popen(cmd, **popen_kwargs)
                 _register_active_subprocess(active_run_id, proc)
                 try:
-                    stdout_str, stderr_str = proc.communicate(timeout=exec_timeout)
+                    if use_stdin:
+                        stdout_str, stderr_str = proc.communicate(input=cleaned_prompt, timeout=exec_timeout)
+                    else:
+                        stdout_str, stderr_str = proc.communicate(timeout=exec_timeout)
                     exit_code = proc.returncode
                 except subprocess.TimeoutExpired as exc:
                     kill_process_tree(proc.pid)

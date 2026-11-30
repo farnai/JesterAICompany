@@ -280,6 +280,8 @@ def parse_and_validate_marketing_result(raw_text: str) -> MarketingTaskResult:
 def build_marketing_execution_prompt(
     task: Task,
     verified_artifacts: Optional[List[Any]] = None,
+    project_knowledge: Optional[Any] = None,
+    context_envelope: Optional[Any] = None,
 ) -> str:
     """Build the prompt instructing Marketing Agent to execute a registered Task."""
     constraints_block = (
@@ -292,6 +294,15 @@ def build_marketing_execution_prompt(
         if task.expected_output
         else "- None specified"
     )
+    resolved_knowledge = project_knowledge
+    if resolved_knowledge is None and context_envelope is not None:
+        resolved_knowledge = getattr(context_envelope, "project_knowledge", None)
+    knowledge_block = ""
+    if resolved_knowledge:
+        from .knowledge import format_project_knowledge_prompt_block
+        formatted_k = format_project_knowledge_prompt_block(resolved_knowledge)
+        if formatted_k and formatted_k.strip():
+            knowledge_block = "\n" + formatted_k.strip() + "\n"
 
     trust_boundary_block = ""
     upstream_block = ""
@@ -385,5 +396,6 @@ def build_marketing_execution_prompt(
         f"Goal: {task.goal}\n\n"
         f"Constraints:\n{constraints_block}\n\n"
         f"Expected Output:\n{expected_output_block}\n"
+        f"{knowledge_block}"
         f"{upstream_block}"
     )

@@ -727,12 +727,23 @@ def build_qa_planning_execution_prompt(
     task: Any,
     verified_artifacts: Any,
     capability: str,
+    project_knowledge: Optional[Any] = None,
+    context_envelope: Optional[Any] = None,
 ) -> str:
     """Construct the strict QA planning / audit prompt for CEO-delegated DAG work items (STEP 23B.1).
 
     Enforces that CEO-delegated QA work is strictly non-mutating planning or audit,
     and cannot issue code certification verdicts or repository apply authority.
     """
+    resolved_knowledge = project_knowledge
+    if resolved_knowledge is None and context_envelope is not None:
+        resolved_knowledge = getattr(context_envelope, "project_knowledge", None)
+    knowledge_section = ""
+    if resolved_knowledge:
+        from .knowledge import format_project_knowledge_prompt_block
+        formatted_k = format_project_knowledge_prompt_block(resolved_knowledge)
+        if formatted_k and formatted_k.strip():
+            knowledge_section = f"\n---\n\n{formatted_k.strip()}\n"
     upstream_sections: List[str] = []
     if verified_artifacts:
         if isinstance(verified_artifacts, dict):
@@ -768,7 +779,7 @@ CRITICAL OPERATING BOUNDARIES:
 ---
 
 # UPSTREAM INPUT ARTIFACTS
-{upstream_block}
+{upstream_block}{knowledge_section}
 
 ---
 
