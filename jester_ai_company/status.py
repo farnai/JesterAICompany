@@ -162,10 +162,45 @@ def get_pipeline_telemetry(repo_root: Optional[Path] = None) -> Dict[str, Any]:
         "created_at": None,
         "completed_at": None,
         "goal": None,
+        "company_runs_count": 0,
+        "latest_company_run": None,
+        "company_run_states": {},
     }
 
     if not runs_dir.is_dir():
         return empty_telemetry
+
+    # Inspect durable CompanyRuns in .runs/company_runs/
+    company_runs_dir = runs_dir / "company_runs"
+    company_runs_count = 0
+    latest_company_run: Optional[Dict[str, Any]] = None
+    company_run_states: Dict[str, int] = {}
+    if company_runs_dir.is_dir():
+        cr_entries = []
+        for d in company_runs_dir.iterdir():
+            manifest = d / "run_manifest.json"
+            if d.is_dir() and manifest.is_file():
+                try:
+                    m_data = json.loads(manifest.read_text(encoding="utf-8"))
+                    st = str(m_data.get("state", "UNKNOWN"))
+                    company_run_states[st] = company_run_states.get(st, 0) + 1
+                    cr_entries.append((m_data.get("updated_at") or m_data.get("created_at") or "", d.name, m_data))
+                except Exception:
+                    company_run_states["CORRUPTED"] = company_run_states.get("CORRUPTED", 0) + 1
+        company_runs_count = sum(company_run_states.values())
+        if cr_entries:
+            cr_entries.sort(key=lambda x: x[0])
+            _, latest_cr_id, latest_cr_data = cr_entries[-1]
+            latest_company_run = {
+                "run_id": latest_cr_data.get("run_id") or latest_cr_id,
+                "state": latest_cr_data.get("state"),
+                "created_at": latest_cr_data.get("created_at"),
+                "updated_at": latest_cr_data.get("updated_at"),
+            }
+
+    empty_telemetry["company_runs_count"] = company_runs_count
+    empty_telemetry["latest_company_run"] = latest_company_run
+    empty_telemetry["company_run_states"] = company_run_states
 
     try:
         run_dirs = [
@@ -236,6 +271,9 @@ def get_pipeline_telemetry(repo_root: Optional[Path] = None) -> Dict[str, Any]:
             "created_at": latest_run["created_at"],
             "completed_at": latest_run["completed_at"],
             "goal": latest_run["goal"],
+            "company_runs_count": company_runs_count,
+            "latest_company_run": latest_company_run,
+            "company_run_states": company_run_states,
         }
     except Exception as exc:
         corrupted_run = {

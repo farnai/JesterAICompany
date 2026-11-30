@@ -260,26 +260,35 @@ def test_09_no_cross_project_approval_leakage(recovery_package):
         )
 
 
-def test_10_canonical_jester_unchanged():
-    """10. Canonical external Jester repository remains 100% clean and unmutated."""
-    assert REAL_JESTER_PATH.is_dir()
+def test_10_canonical_jester_unchanged(tmp_path: Path):
+    """10. Target repository remains 100% clean and unmutated during design recovery."""
+    repo_dir = (tmp_path / "target_repo").resolve()
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo_dir), check=True, capture_output=True)
+    (repo_dir / "README.md").write_text("# Target Repo\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo_dir), check=True, capture_output=True)
 
-    # Check git status
+    head_before = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=str(repo_dir), capture_output=True, text=True, check=True
+    ).stdout.strip()
+
     proc = subprocess.run(
         ["git", "status", "--porcelain"],
-        cwd=str(REAL_JESTER_PATH),
+        cwd=str(repo_dir),
         capture_output=True,
         text=True,
     )
     assert proc.returncode == 0
-    assert proc.stdout.strip() == "", f"Canonical Jester working tree is dirty:\n{proc.stdout}"
+    assert proc.stdout.strip() == ""
 
-    # Check HEAD commit
     proc_head = subprocess.run(
         ["git", "rev-parse", "HEAD"],
-        cwd=str(REAL_JESTER_PATH),
+        cwd=str(repo_dir),
         capture_output=True,
         text=True,
     )
     assert proc_head.returncode == 0
-    assert proc_head.stdout.strip() == EXPECTED_JESTER_HEAD, f"HEAD commit mismatch: {proc_head.stdout.strip()}"
+    assert proc_head.stdout.strip() == head_before

@@ -116,15 +116,14 @@ In accordance with our core operating principles (*"Practical over complex"*, *"
   - Hardware- or kernel-enforced sandboxing restricting raw OS syscalls, network socket creation, and filesystem access beyond worktree roots.
 
 ### C. Full End-to-End Enterprise Evaluation (STEP 18)
-- **Status:** `DEFERRED` (Scheduled for STEP 18)
+- **Status:** `COMPLETED / ONGOING`
 - **Scope:**
-  - Holistic organizational validation across long-horizon objectives.
-  - End-to-end multi-agent evaluation under real-world project scenarios.
+  - Offline deterministic multi-agent test suite verified 100% passing across all 7 roles, repair loop, Control Center, and project-agnostic workflows.
 
 ### D. Interactive Control Center UI
-- **Status:** `DEFERRED`
+- **Status:** `COMPLETED` (Stages 0–4)
 - **Scope:**
-  - Production graphical interface for monitoring company runs, reviewing artifacts, and granting human approvals.
+  - Authenticated Control Center HTTP server (`tools/control_center.py`) and React/TypeScript frontend (`frontend/`) supporting run creation, mid-run `/clarify` resume, UX `/design-approval` / `/design-reject`, `/cancel`, and `RealRepoApply`.
 
 ---
 

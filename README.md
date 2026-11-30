@@ -226,27 +226,21 @@ Employees exchange typed, content-addressed artifacts on disk rather than relyin
 
 ## 10. Repository Boundaries & Project Foundation
 
-- **Jester:** The target software product being developed. Completely separate project.
-- **JesterAICompany:** The AI company runtime and orchestration infrastructure (this repository).
-- **JesterBridge:** Separate repository and integration concept, currently out of scope.
-- **Generic Project Foundation (STEP 19B):** Introduced a generic `Project`, `RepositoryRef`, `RepositoryPolicy`, `RepositoryStateFingerprint`, and `ProjectRegistry` foundation.
-  - Project authority (`RepositoryPolicy`) defines coarse maximum repository boundaries; task authority (`ExecutionGrant`) defines narrower task mutations.
-  - Cross-project protection guarantees zero cross-project contamination or unauthorized apply.
-- **Generic Project Knowledge Layer (STEP 19C-B):** Introduced durable Project Knowledge ingestion, extensible domain normalization, source authority classification, role-specific policies (`RoleKnowledgePolicy`), and untrusted data prompt isolation.
-- **Real Jester Read-Only Integration:** Validated directly against the authoritative real Jester repository (`C:\Users\fiord\OneDrive\Desktop\Jester` at `2173b2dd72c9802421963788e7dd0d0087af68af`) with zero mutations, zero worktrees, and fail-closed secret denial.
+- **JesterAICompany:** The project-agnostic AI company runtime and orchestration infrastructure (this repository).
+- **Target Projects:** Arbitrary Git repositories registered via `Project` / `RepositoryRef` / `RepositoryPolicy` (e.g. Jester or any other target codebase).
+- **Shadow / Scratch Repository Guardrails (`DEF-031`):**
+  - Authoritative target repositories are verified fail-closed via `verify_target_repository_identity`.
+  - Shadow/scratch directories such as `Desktop/JesterAICompany` or `scratch/jester` are rejected as authoritative targets when `prj_jester` is configured, and are never auto-deleted by the runtime.
+- **Generic Project Knowledge Layer:** Durable Project Knowledge ingestion, extensible domain normalization, source authority classification, role-specific policies (`RoleKnowledgePolicy`), and untrusted data prompt isolation.
 
 ---
 
-## 11. Verification Status
+## 11. Control Center, Security & Non-Destructive Storage (Stages 0–4)
 
-*(Snapshot as of STEP 19C-B)*
-- **Generic Project Knowledge Suite:** Verified clean (26 passed, 0 failed).
-- **Real Jester Read-Only Live Proof:** Verified clean (9 passed, 0 failed, 0 mutations).
-- **Generic Project / Repository Foundation:** Verified clean (13 passed, 0 failed).
-- **Focused Engineering Pipeline Suite:** Verified clean (54 passed, 0 failed).
-- **Core Orchestration Engine & Services:** Verified clean (669 passed, 0 failed, 2 skipped).
-- **Full Regression Status:** 100% green.
-- **External Provider Status:** Deterministic tests are completely decoupled from external LLM quota availability; external 429 quota exhaustion is classified explicitly without false positives.
+- **Control Center (`tools/control_center.py` + `frontend/`):** Authenticated founder web UI and HTTP API for launching runs, answering mid-run clarifications (`/clarify`), approving/rejecting UX design concepts (`/design-approval`, `/design-reject`), cancelling runs (`/cancel`), and authorizing `RealRepoApply`.
+- **Authority & Runtime Guardrails:** `AuthorityRegistry` with `SandboxExecutionToken`, `FounderDecision`, `ProtectedOperationGrant`, `PreToolUse` policy hooks, and `stdin` prompt transport (`--input-format text`) up to 250k chars without silent truncation.
+- **Non-Destructive `.runs/` Lifecycle:** `DurableRunStorage` provides `inspect_storage_health()`, append-only startup reconciliation (`STALE_RUN_DETECTED_ON_STARTUP` -> `INTERRUPTED`), and founder-initiated copy+SHA-256 archiving (`archive_completed_runs`) with zero auto-deletion of `.runs/`.
+- **Isolation Note (Windows):** Code mutations run inside isolated Git worktrees guarded by `PreToolUse` hooks; full OS-level kernel/container sandboxing on Windows remains a separate host-level boundary.
 
 ---
 

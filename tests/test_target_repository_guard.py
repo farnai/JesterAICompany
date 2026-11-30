@@ -7,6 +7,7 @@ Verifies fail-closed enforcement of target repository identity:
 """
 
 from pathlib import Path
+import subprocess
 import pytest
 
 from jester_ai_company.project import (
@@ -47,14 +48,38 @@ def _make_jester_project(root_path: Path, expected_remote: str = "git@github.com
     )
 
 
-def test_real_jester_passes_target_identity_verification():
-    """Verify that the real Jester repository passes all identity checks."""
-    project = _make_jester_project(REAL_JESTER_PATH)
+def _create_isolated_jester_fixture(tmp_path: Path) -> tuple[Path, str]:
+    """Create an isolated disposable Git repo matching authoritative Jester identity markers."""
+    repo_dir = (tmp_path / "jester_fixture").resolve()
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "git@github.com:farnai/Jester.git"],
+        cwd=str(repo_dir),
+        check=True,
+        capture_output=True,
+    )
+    (repo_dir / "docs").mkdir(parents=True, exist_ok=True)
+    (repo_dir / "docs" / "JESTER_PRODUCT_FOUNDATION.md").write_text("# Foundation\n", encoding="utf-8")
+    (repo_dir / "backend" / "app").mkdir(parents=True, exist_ok=True)
+    (repo_dir / "backend" / "app" / "main.py").write_text("# Main\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo_dir), check=True, capture_output=True)
+    head = resolve_repo_head_commit(repo_dir)
+    return repo_dir, head
+
+
+def test_real_jester_passes_target_identity_verification(tmp_path):
+    """Verify that an authoritative Jester repository passes all identity checks."""
+    repo_path, repo_head = _create_isolated_jester_fixture(tmp_path)
+    project = _make_jester_project(repo_path)
 
     verification = verify_target_repository_identity(
         project=project,
-        candidate_repo_path=REAL_JESTER_PATH,
-        expected_head=REAL_JESTER_HEAD,
+        candidate_repo_path=repo_path,
+        expected_head=repo_head,
         expected_branch="main",
         expected_remote="farnai/Jester",
     )
@@ -62,8 +87,8 @@ def test_real_jester_passes_target_identity_verification():
     assert isinstance(verification, TargetRepositoryVerification)
     assert verification.project_id == "prj_jester"
     assert verification.project_name == "Jester — People Discovery & Relationship Intelligence Engine"
-    assert verification.repository_root == REAL_JESTER_PATH.as_posix()
-    assert verification.repository_head == REAL_JESTER_HEAD
+    assert verification.repository_root == repo_path.as_posix()
+    assert verification.repository_head == repo_head
     assert verification.branch == "main"
     assert verification.working_tree_state is not None
     assert verification.is_valid is True
@@ -129,28 +154,29 @@ def test_mismatched_expected_branch_fails_closed():
 
 def test_company_service_create_run_verifies_target_identity(tmp_path):
     """Verify that CompanyService verifies target identity when creating a run."""
-    service = CompanyService(output_dir=str(tmp_path))
-    real_project = _make_jester_project(REAL_JESTER_PATH)
+    repo_path, repo_head = _create_isolated_jester_fixture(tmp_path / "repo")
+    service = CompanyService(output_dir=str(tmp_path / "runs"))
+    real_project = _make_jester_project(repo_path)
     service.register_repository_project(real_project)
 
     objective = CompanyObjective(
         id="obj_guard_test",
         title="Target Guard Test",
         description="Verify service run identity guard",
-        target_repository=str(REAL_JESTER_PATH),
+        target_repository=str(repo_path),
     )
 
     run = service.create_company_run(
         project_id="prj_jester",
         objective=objective,
-        base_commit_hash=REAL_JESTER_HEAD,
+        base_commit_hash=repo_head,
         target_branch="main",
     )
 
     assert run.target_repository_verification is not None
     assert run.target_repository_verification["project_id"] == "prj_jester"
-    assert run.target_repository_verification["repository_root"] == REAL_JESTER_PATH.as_posix()
-    assert run.target_repository_verification["repository_head"] == REAL_JESTER_HEAD
+    assert run.target_repository_verification["repository_root"] == repo_path.as_posix()
+    assert run.target_repository_verification["repository_head"] == repo_head
     assert run.target_repository_verification["branch"] == "main"
     assert run.target_repository_verification["is_valid"] is True
 

@@ -15,10 +15,13 @@ def verify_company() -> bool:
 
     print("=== Jester AI Company Integrity Verification ===\n")
 
-    # 1. Verify existence of agent definition files
+    # 1. Verify existence of all 7 agent definition files
     agent_files = [
         Path(".agents/agents/ceo/agent.md"),
         Path(".agents/agents/product/agent.md"),
+        Path(".agents/agents/research/agent.md"),
+        Path(".agents/agents/ux/agent.md"),
+        Path(".agents/agents/marketing/agent.md"),
         Path(".agents/agents/developer/agent.md"),
         Path(".agents/agents/qa/agent.md"),
     ]
@@ -38,6 +41,7 @@ def verify_company() -> bool:
     doc_files = [
         Path("README.md"),
         Path("BACKLOG.md"),
+        Path("docs/ARCHITECTURE.md"),
     ]
 
     print("2. Checking Baseline Documentation:")

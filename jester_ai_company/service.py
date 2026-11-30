@@ -6189,12 +6189,19 @@ class CompanyService:
                     f"Role '{role}' is unsupported in non-code workflows (read-only constraint). "
                     f"Execution stopped at phase boundary."
                 )
-                return self._handle_work_item_failure(
-                    run=run,
-                    target_item=target_item,
+                target_item.state = WorkItemState.BLOCKED.value
+                run.work_item_states[target_item.work_item_id] = WorkItemState.BLOCKED.value
+                run.blocked_reason = err_msg
+                if run.state != CompanyRunState.BLOCKED.value:
+                    run.transition_to(CompanyRunState.BLOCKED)
+                run.add_event(
+                    event_type="WORK_ITEM_BLOCKED",
+                    work_item_id=target_item.work_item_id,
                     role=role,
-                    error_msg=err_msg,
+                    reason=err_msg,
                 )
+                self.save_company_run(run)
+                raise UnsupportedRoleError(err_msg)
 
             # Dispatch Developer macro work item to EngineeringPipelineAdapter
             try:
@@ -6212,12 +6219,19 @@ class CompanyService:
 
         if role not in ("research", "product", "ux", "marketing", "qa"):
             err_msg = f"Unknown or unsupported specialist role '{role}' in work item '{target_item.work_item_id}'."
-            return self._handle_work_item_failure(
-                run=run,
-                target_item=target_item,
+            target_item.state = WorkItemState.FAILED.value
+            run.work_item_states[target_item.work_item_id] = WorkItemState.FAILED.value
+            run.failure_reason = err_msg
+            if run.state != CompanyRunState.FAILED.value:
+                run.transition_to(CompanyRunState.FAILED)
+            run.add_event(
+                event_type="WORK_ITEM_FAILED",
+                work_item_id=target_item.work_item_id,
                 role=role,
-                error_msg=err_msg,
+                reason=err_msg,
             )
+            self.save_company_run(run)
+            raise UnsupportedRoleError(err_msg)
 
         # Mark work item RUNNING
         target_item.state = WorkItemState.RUNNING.value
@@ -6444,28 +6458,38 @@ class CompanyService:
             art_path = _resolve_artifact_file_path(self.output_dir, art)
             if not art_path.is_file():
                 err_msg = f"Artifact file '{art.path}' does not exist on disk."
-                return self._handle_work_item_failure(
-                    run=run,
-                    target_item=target_item,
+                target_item.state = WorkItemState.FAILED.value
+                run.work_item_states[target_item.work_item_id] = WorkItemState.FAILED.value
+                run.failure_reason = err_msg
+                if run.state != CompanyRunState.FAILED.value:
+                    run.transition_to(CompanyRunState.FAILED)
+                run.add_event(
+                    event_type="ARTIFACT_VERIFICATION_FAILED",
+                    work_item_id=target_item.work_item_id,
                     role=role,
-                    error_msg=err_msg,
-                    task=task,
-                    task_run=task_run,
-                    spec_dur=spec_dur,
+                    task_id=task.id,
+                    reason=err_msg,
                 )
+                self.save_company_run(run)
+                raise ArtifactVerificationError(err_msg)
 
             actual_sha = hashlib.sha256(art_path.read_bytes()).hexdigest()
             if actual_sha != art.sha256:
                 err_msg = f"Artifact checksum mismatch for '{art.name}': expected {art.sha256}, got {actual_sha}."
-                return self._handle_work_item_failure(
-                    run=run,
-                    target_item=target_item,
+                target_item.state = WorkItemState.FAILED.value
+                run.work_item_states[target_item.work_item_id] = WorkItemState.FAILED.value
+                run.failure_reason = err_msg
+                if run.state != CompanyRunState.FAILED.value:
+                    run.transition_to(CompanyRunState.FAILED)
+                run.add_event(
+                    event_type="ARTIFACT_VERIFICATION_FAILED",
+                    work_item_id=target_item.work_item_id,
                     role=role,
-                    error_msg=err_msg,
-                    task=task,
-                    task_run=task_run,
-                    spec_dur=spec_dur,
+                    task_id=task.id,
+                    reason=err_msg,
                 )
+                self.save_company_run(run)
+                raise ArtifactVerificationError(err_msg)
 
             # Prevent duplicate artifacts
             verified_artifact_refs.append({

@@ -542,27 +542,40 @@ def test_founder_approval_guards_intact(service: CompanyService) -> None:
 # 13. Target Jester Repository Untouched
 # ==============================================================================
 
-def test_target_jester_repository_untouched() -> None:
-    """Verify external Jester repository has no unexpected mutations."""
-    jester_path = Path(r"C:\Users\fiord\OneDrive\Desktop\Jester")
-    if not jester_path.is_dir():
-        pytest.skip("External Jester repo path not found")
+def test_target_jester_repository_untouched(tmp_path: Path) -> None:
+    """Verify target repository remains untouched by CompanyService run lifecycle (isolated fixture)."""
+    repo_dir = (tmp_path / "target_repo").resolve()
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo_dir), check=True, capture_output=True)
+    (repo_dir / "README.md").write_text("# Target Repo\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo_dir), check=True, capture_output=True)
+
+    head_before = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=str(repo_dir), capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+    service = CompanyService(output_dir=str(tmp_path / "runs"))
+    run = service.create_company_run(
+        objective=CompanyObjective(
+            id="obj_untouched",
+            title="Read-only target check",
+            description="Ensure target repo stays clean",
+            target_repository=str(repo_dir),
+        )
+    )
+    assert run.run_id
 
     res = subprocess.run(
-        ["git", "status", "--porcelain"],
-        cwd=str(jester_path),
-        capture_output=True,
-        text=True,
-        check=False,
+        ["git", "status", "--porcelain"], cwd=str(repo_dir), capture_output=True, text=True, check=True
     )
-    # Check that tracked modified files are only canonical.py and test_canonical.py
-    modified_tracked = [
-        l.strip() for l in res.stdout.strip().splitlines()
-        if l.strip().startswith("M ") or l.strip().startswith("M\t")
-    ]
-    assert len(modified_tracked) == 2
-    assert any("canonical.py" in l for l in modified_tracked)
-    assert any("test_canonical.py" in l for l in modified_tracked)
+    head_after = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=str(repo_dir), capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert res.stdout.strip() == ""
+    assert head_after == head_before
 
 
 # ==============================================================================

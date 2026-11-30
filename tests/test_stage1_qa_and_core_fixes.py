@@ -24,7 +24,7 @@ from jester_ai_company.ceo_contract import (
     TeamSelectionResult,
     parse_and_validate_ceo_plan,
 )
-from jester_ai_company.core import Artifact, ArtifactType, RunStatus, TaskStatus
+from jester_ai_company.core import Artifact, ArtifactType, ArtifactVerificationError, RunStatus, TaskStatus
 from jester_ai_company.dag import DAGValidationError
 from jester_ai_company.developer_mutation import parse_and_validate_developer_mutation_result
 from jester_ai_company.developer_result import (
@@ -276,9 +276,11 @@ class TestDEF014UnboundLocalErrorFixes:
             return tr
 
         with patch.object(service, "execute_research_task", side_effect=fake_research_exec):
-            # Must NOT raise UnboundLocalError('spec_dur')!
-            updated = service.execute_next_company_work(run.run_id)
-        assert updated is not None
+            # Must NOT raise UnboundLocalError('spec_dur'); fails closed with ArtifactVerificationError
+            with pytest.raises(ArtifactVerificationError, match="Artifact checksum mismatch"):
+                service.execute_next_company_work(run.run_id)
+        updated = service.get_company_run(run.run_id)
+        assert updated.state == CompanyRunState.FAILED.value
 
 
 # ==============================================================================

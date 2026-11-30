@@ -463,7 +463,7 @@ def test_requirement_m_af_developer_node_fails_closed(service_and_obj):
     service.execute_next_company_work(run.run_id)  # ux
 
     # Now developer is ready -> MUST fail closed with UnsupportedRoleError
-    with pytest.raises(UnsupportedRoleError, match="Role 'developer' is unsupported in STEP 17B-3"):
+    with pytest.raises(UnsupportedRoleError, match="Role 'developer' is unsupported"):
         service.execute_next_company_work(run.run_id)
 
     updated = service.get_company_run(run.run_id)
@@ -584,8 +584,8 @@ def test_requirement_t_artifact_verification_failure_fails_closed(service_and_ob
     # Intercept execute_research_task to corrupt the created artifact
     orig_exec = service.execute_research_task
 
-    def tampered_exec(task_id, project_id=None):
-        task_run = orig_exec(task_id, project_id=project_id)
+    def tampered_exec(task_id, project_id=None, **kwargs):
+        task_run = orig_exec(task_id, project_id=project_id, **kwargs)
         # Tamper with recorded artifact checksum
         for art in task_run.artifacts:
             art.sha256 = "corrupted_checksum_0000000000000000000000000000000000000000"
@@ -667,9 +667,11 @@ def test_requirement_ab_ac_specialist_failure_blocks_dependents(service_and_obj)
     service.plan_company_run(run.run_id)
     service.start_company_run(run.run_id)
 
-    # Execute research (fails)
-    service.execute_next_company_work(run.run_id)
-    updated = service.get_company_run(run.run_id)
+    # Execute research (fails; exhausts bounded retry so run transitions to FAILED)
+    for _ in range(2):
+        updated = service.execute_next_company_work(run.run_id)
+        if updated.state != CompanyRunState.RUNNING.value:
+            break
 
     assert updated.state == CompanyRunState.FAILED.value
     assert updated.work_item_states["wi_research"] == WorkItemState.FAILED.value

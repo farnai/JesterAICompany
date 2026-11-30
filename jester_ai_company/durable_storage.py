@@ -528,3 +528,208 @@ class DurableRunStorage:
             "pruned_proposals": pruned_proposals,
             "pruned_runs": pruned_runs,
         }
+
+    # --------------------------------------------------------------------------
+    # DEF-028: Non-Destructive Storage Diagnostics, Startup Reconciliation & Archiving
+    # --------------------------------------------------------------------------
+
+    def inspect_storage_health(self) -> Dict[str, Any]:
+        """Inspect .runs/ storage health non-destructively (read-only diagnostics)."""
+        run_state_counts: Dict[str, int] = {}
+        stale_run_ids: List[str] = []
+        corrupted_runs: List[str] = []
+        total_runs = 0
+        total_bytes = 0
+
+        if self.storage_root.is_dir():
+            for p in self.storage_root.rglob("*"):
+                if p.is_file():
+                    try:
+                        total_bytes += p.stat().st_size
+                    except OSError:
+                        pass
+
+        if self.runs_dir.is_dir():
+            for entry in self.runs_dir.iterdir():
+                if not entry.is_dir():
+                    continue
+                manifest = entry / "run_manifest.json"
+                if not manifest.is_file():
+                    continue
+                total_runs += 1
+                try:
+                    data = json.loads(manifest.read_text(encoding="utf-8"))
+                    st = str(data.get("state", "UNKNOWN"))
+                    run_state_counts[st] = run_state_counts.get(st, 0) + 1
+                    if st in ("RUNNING", "PLANNING", "APPLYING"):
+                        stale_run_ids.append(entry.name)
+                except Exception:
+                    corrupted_runs.append(entry.name)
+
+        proposal_count = (
+            sum(1 for e in self.proposals_dir.iterdir() if e.is_dir() and (e / "proposal.json").is_file())
+            if self.proposals_dir.is_dir()
+            else 0
+        )
+        grant_count = (
+            sum(1 for e in self.grants_dir.iterdir() if e.is_dir() and (e / "grant.json").is_file())
+            if self.grants_dir.is_dir()
+            else 0
+        )
+        active_locks = (
+            [e.name for e in self.locks_dir.iterdir() if e.is_file()]
+            if self.locks_dir.is_dir()
+            else []
+        )
+
+        return {
+            "storage_root": str(self.storage_root),
+            "total_company_runs": total_runs,
+            "run_state_counts": run_state_counts,
+            "stale_run_ids": sorted(stale_run_ids),
+            "corrupted_run_ids": sorted(corrupted_runs),
+            "proposal_count": proposal_count,
+            "grant_count": grant_count,
+            "active_lock_files": sorted(active_locks),
+            "total_bytes": total_bytes,
+            "non_destructive": True,
+        }
+
+    def reconcile_stale_runs_on_startup(self) -> List[str]:
+        """Mark orphaned RUNNING/PLANNING/APPLYING runs as INTERRUPTED via append-only overlay.
+
+        Strictly non-destructive: never deletes any files in .runs/.
+        """
+        reconciled_ids: List[str] = []
+        if not self.runs_dir.is_dir():
+            return reconciled_ids
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for entry in self.runs_dir.iterdir():
+            if not entry.is_dir():
+                continue
+            manifest_path = entry / "run_manifest.json"
+            if not manifest_path.is_file():
+                continue
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                logger.warning("Skipping unreadable run_manifest in '%s': %s", entry.name, exc)
+                continue
+
+            prev_state = str(manifest.get("state", ""))
+            if prev_state not in ("RUNNING", "PLANNING", "APPLYING"):
+                continue
+
+            # Append-only event overlay
+            events_path = entry / "events.json"
+            events: List[Dict[str, Any]] = []
+            if events_path.is_file():
+                try:
+                    loaded_events = json.loads(events_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded_events, list):
+                        events = loaded_events
+                except Exception:
+                    events = []
+
+            stale_event = {
+                "event_type": "STALE_RUN_DETECTED_ON_STARTUP",
+                "timestamp": now_iso,
+                "previous_state": prev_state,
+                "new_state": "INTERRUPTED",
+                "reason": (
+                    f"Run '{entry.name}' was left in '{prev_state}' state on previous shutdown; "
+                    f"marked INTERRUPTED non-destructively."
+                ),
+            }
+            events.append(stale_event)
+            atomic_write_text(events_path, json.dumps(events, indent=2))
+
+            manifest_events = manifest.get("events")
+            if not isinstance(manifest_events, list):
+                manifest_events = []
+            manifest_events.append(stale_event)
+            manifest["events"] = manifest_events
+            manifest["state"] = "INTERRUPTED"
+            manifest["updated_at"] = now_iso
+            manifest_json = json.dumps(manifest, indent=2)
+            atomic_write_text(manifest_path, manifest_json)
+            flat_path = self.runs_dir / f"{entry.name}.json"
+            if flat_path.is_file():
+                atomic_write_text(flat_path, manifest_json)
+            reconciled_ids.append(entry.name)
+
+        return sorted(reconciled_ids)
+
+    def archive_completed_runs(
+        self,
+        archive_root: Optional[Union[str, Path]] = None,
+        run_ids: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Founder-initiated copy+SHA-256-verify archive of terminal CompanyRuns.
+
+        Strictly non-destructive: copies terminal runs to .runs_archive/ and verifies
+        byte-for-byte SHA-256 digests without deleting any original files in .runs/.
+        """
+        terminal_states = {"COMPLETED", "FAILED", "CANCELLED", "REJECTED", "INTERRUPTED"}
+        ts_tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        dest_base = (
+            Path(archive_root).resolve()
+            if archive_root is not None
+            else (self.storage_root.parent / ".runs_archive" / ts_tag).resolve()
+        )
+        dest_base.mkdir(parents=True, exist_ok=True)
+
+        archived_runs: List[Dict[str, Any]] = []
+        if self.runs_dir.is_dir():
+            for entry in sorted(self.runs_dir.iterdir(), key=lambda p: p.name):
+                if not entry.is_dir():
+                    continue
+                if run_ids is not None and entry.name not in run_ids:
+                    continue
+                manifest_path = entry / "run_manifest.json"
+                if not manifest_path.is_file():
+                    continue
+                try:
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if str(manifest.get("state", "")) not in terminal_states:
+                    continue
+
+                target_run_dir = dest_base / entry.name
+                target_run_dir.mkdir(parents=True, exist_ok=True)
+                file_digests: Dict[str, str] = {}
+                for src_file in sorted(entry.rglob("*")):
+                    if not src_file.is_file():
+                        continue
+                    rel = src_file.relative_to(entry)
+                    dst_file = target_run_dir / rel
+                    dst_file.parent.mkdir(parents=True, exist_ok=True)
+                    src_bytes = src_file.read_bytes()
+                    src_sha = hashlib.sha256(src_bytes).hexdigest()
+                    atomic_write_bytes(dst_file, src_bytes)
+                    dst_sha = hashlib.sha256(dst_file.read_bytes()).hexdigest()
+                    if dst_sha != src_sha:
+                        raise StorageError(
+                            f"Archive SHA-256 verification failed for '{src_file}' -> '{dst_file}'"
+                        )
+                    file_digests[rel.as_posix()] = src_sha
+
+                archived_runs.append({
+                    "run_id": entry.name,
+                    "state": manifest.get("state"),
+                    "files_verified": len(file_digests),
+                    "file_sha256s": file_digests,
+                })
+
+        manifest_summary = {
+            "archived_at": datetime.now(timezone.utc).isoformat(),
+            "source_runs_dir": str(self.runs_dir),
+            "archive_dir": str(dest_base),
+            "originals_preserved": True,
+            "archived_run_count": len(archived_runs),
+            "runs": archived_runs,
+        }
+        atomic_write_text(dest_base / "archive_manifest.json", json.dumps(manifest_summary, indent=2))
+        return manifest_summary

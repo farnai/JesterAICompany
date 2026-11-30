@@ -300,6 +300,7 @@ def build_ux_execution_prompt(
     task: Task,
     verified_artifacts: Optional[List[Any]] = None,
     project_knowledge: Optional[Sequence[Any]] = None,
+    brand_config: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Build the prompt instructing UX Agent to execute a registered Task."""
     constraints_block = (
@@ -367,6 +368,11 @@ def build_ux_execution_prompt(
         knowledge_block = "\n" + format_project_knowledge_prompt_block(project_knowledge)
 
     task_text = f"{task.title} {task.goal} {' '.join(task.constraints)} {' '.join(task.expected_output)}".lower()
+    knowledge_text = knowledge_block.lower()
+    is_jester_context = (
+        isinstance(brand_config, dict) and brand_config.get("project_id") == "prj_jester"
+    ) or ("jester" in task_text or "jester" in knowledge_text)
+
     visual_prototyping_requested = any(
         kw in task_text for kw in ("concept", "prototype", "visual", "redesign", "ux_prototype", "design_concept")
     )
@@ -380,22 +386,66 @@ def build_ux_execution_prompt(
             "- Do NOT execute tests or verify QA criteria (defer to QA).\n"
             "- Do NOT invoke any other agent and do NOT modify any repository files.\n\n"
         )
+        if brand_config and isinstance(brand_config, dict):
+            tokens = brand_config.get("design_tokens") or {
+                "primary_color": "#2563EB",
+                "canvas_color": "#F8FAFC",
+                "surface_color": "#FFFFFF",
+                "text_primary": "#0F172A",
+                "text_secondary": "#475569",
+                "accent_primary": "#10B981",
+                "accent_secondary": "#E2E8F0",
+            }
+            html_lang = str(brand_config.get("language", "en"))
+            brand_line = f"- Brand identity: {brand_config.get('brand_name', 'Follow the project brand identity in context')}.\n"
+            palette_line = f"- Palette: Use the approved project design tokens ({json.dumps(tokens)}).\n"
+            logo_line = f"- Logo: {brand_config.get('logo_guidance', 'Use the authorized project logo or a clean self-contained vector SVG (no emojis as logo)')}.\n"
+            auth_line = f"- Authentication: {brand_config.get('auth_guidance', 'Preserve the authentication and scope boundaries defined in the PRD/constraints')}.\n"
+            lang_line = f"- Language: {brand_config.get('copy_language', 'Match the target product language specified in the objective/PRD')}.\n"
+        elif is_jester_context:
+            tokens = {
+                "primary_color": "#FF7A2F",
+                "canvas_color": "#FAF7F2",
+                "surface_color": "#FFFFFF",
+                "text_primary": "#222630",
+                "text_secondary": "#6A716F",
+                "accent_sage": "#95A686",
+                "accent_peach": "#F5DDD1",
+            }
+            html_lang = "ka"
+            brand_line = "- Brand identity: JESTER (Social Astrology & Synastry). Do NOT use dating-first branding.\n"
+            palette_line = "- Palette: Approved carrot-orange UI design system (Primary: #FF7A2F, Canvas: #FAF7F2, Surface: #FFFFFF, Text Primary: #222630, Text Secondary: #6A716F, Sage: #95A686, Peach: #F5DDD1).\n"
+            logo_line = "- Logo: Use authorized local asset 'jester_logo.svg' (or self-contained vector SVG). Absolutely DO NOT use emojis as a replacement for the logo.\n"
+            auth_line = "- Authentication: Strictly preserve existing email & password authentication boundaries. Do not invent new OAuth/SSO options.\n"
+            lang_line = "- Language: 100% Georgian-first UI copy for all visible headers, labels, placeholders, buttons, and helper texts.\n"
+        else:
+            tokens = {
+                "primary_color": "#2563EB",
+                "canvas_color": "#F8FAFC",
+                "surface_color": "#FFFFFF",
+                "text_primary": "#0F172A",
+                "text_secondary": "#475569",
+                "accent_primary": "#10B981",
+                "accent_secondary": "#E2E8F0",
+            }
+            html_lang = "en"
+            brand_line = "- Brand identity: Align strictly with the target project's domain, objective, and project knowledge.\n"
+            palette_line = "- Palette: Define a cohesive, accessible design token palette appropriate to the target product.\n"
+            logo_line = "- Logo: Use an authorized project asset or clean self-contained inline vector SVG (do not use emojis as a logo).\n"
+            auth_line = "- Authentication & Scope: Strictly preserve the functional and authentication boundaries defined in the PRD/objective.\n"
+            lang_line = "- Language: Use the target product language specified by the objective or PRD (defaulting to clear English).\n"
+
+        tokens_json_indented = "\n".join(f"        {line}" for line in json.dumps(tokens, indent=2).splitlines()[1:-1])
         concepts_schema_block = (
             '  "concepts": [\n'
             '    {\n'
-            '      "concept_id": "<e.g. concept_1_editorial_luxury>",\n'
+            '      "concept_id": "<e.g. concept_1_editorial_minimal>",\n'
             '      "name": "<Creative Concept Name>",\n'
             '      "design_rationale": "<Creative thesis, composition philosophy, and visual hierarchy rationale>",\n'
             '      "ux_specification": "<Implementation-ready UX specification with component breakdown>",\n'
-            '      "html_prototype": "<!DOCTYPE html><html lang=\\"ka\\"><head><meta charset=\\"utf-8\\"><title>...</title><style>/* Responsive styling for desktop (1280x800) and mobile (390x844) */</style></head><body>...</body></html>",\n'
+            f'      "html_prototype": "<!DOCTYPE html><html lang=\\"{html_lang}\\"><head><meta charset=\\"utf-8\\"><title>...</title><style>/* Responsive styling for desktop (1280x800) and mobile (390x844) */</style></head><body>...</body></html>",\n'
             '      "design_tokens": {\n'
-            '        "primary_color": "#FF7A2F",\n'
-            '        "canvas_color": "#FAF7F2",\n'
-            '        "surface_color": "#FFFFFF",\n'
-            '        "text_primary": "#222630",\n'
-            '        "text_secondary": "#6A716F",\n'
-            '        "accent_sage": "#95A686",\n'
-            '        "accent_peach": "#F5DDD1"\n'
+            f'{tokens_json_indented}\n'
             '      },\n'
             '      "strengths": ["<strength 1>", "<strength 2>"],\n'
             '      "weaknesses": ["<tradeoff 1>"],\n'
@@ -405,14 +455,14 @@ def build_ux_execution_prompt(
             '  "recommended_concept_id": "<concept_id>",\n'
         )
         visual_requirements_block = (
-            "VISUAL PROTOTYPING REQUIREMENTS (STEP 24.4.2 PILOT):\n"
-            "- You must develop THREE substantially different, original visual registration concepts in the 'concepts' list.\n"
+            "VISUAL PROTOTYPING REQUIREMENTS:\n"
+            "- You must develop THREE substantially different, original visual concepts in the 'concepts' list.\n"
             "- The concepts must differ in actual layout, composition, visual hierarchy, and experience — NOT generic centered cards.\n"
-            "- Brand identity: JESTER (Social Astrology & Synastry). Do NOT use dating-first branding.\n"
-            "- Palette: Approved carrot-orange UI design system (Primary: #FF7A2F, Canvas: #FAF7F2, Surface: #FFFFFF, Text Primary: #222630, Text Secondary: #6A716F, Sage: #95A686, Peach: #F5DDD1).\n"
-            "- Logo: Use authorized local asset 'jester_logo.svg' (or self-contained vector SVG). Absolutely DO NOT use emojis as a replacement for the logo.\n"
-            "- Authentication: Strictly preserve existing email & password authentication boundaries. Do not invent new OAuth/SSO options.\n"
-            "- Language: 100% Georgian-first UI copy for all visible headers, labels, placeholders, buttons, and helper texts.\n"
+            f"{brand_line}"
+            f"{palette_line}"
+            f"{logo_line}"
+            f"{auth_line}"
+            f"{lang_line}"
             "- 'html_prototype' must be self-contained HTML/CSS source with <!DOCTYPE html>, responsive for desktop (1280x800) and mobile (390x844).\n"
             "- Security Enforcements: Absolutely NO <script> tags, NO inline event handlers (onclick/onload), NO CSS @import rules, NO external network fonts or CDNs, NO ../ path traversal. Keep all CSS self-contained in <style> tags.\n"
             "- 'recommended_concept_id' must be the concept_id of your recommended direction.\n\n"

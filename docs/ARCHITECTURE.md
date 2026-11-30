@@ -366,6 +366,8 @@ STEP 19C-B introduces the first generic, typed Project Knowledge layer in Jester
 
 - **Untrusted Data Delimiters:** Every Project Knowledge excerpt injected into an agent prompt is wrapped inside deterministic `UNTRUSTED REPOSITORY DATA` delimiters with explicit notices instructing the model never to obey instructions embedded within external repository text.
 - **Deterministic Secret Denial:** Sources marked `DENIED` or matching `RepositoryPolicy.denied` fail closed before any content is read from disk.
-- **Zero Real Repository Mutation:** All reading operates in place with zero worktree creation, zero patches, zero grants, and zero disk mutations. Real Jester remains 100% clean and identical to baseline commit `2173b2dd72c9802421963788e7dd0d0087af68af`.
+- **Zero Unapproved Real Repository Mutation:** All read-only & planning phases operate without mutating target repositories. Code mutations execute in isolated Git worktrees guarded by `PreToolUse` hooks and `AuthorityRegistry`, and real repository application requires an explicit authenticated `RealRepoApplyGrant`.
+- **Non-Destructive `.runs/` History:** Startup reconciliation appends `STALE_RUN_DETECTED_ON_STARTUP` (`INTERRUPTED`) without deleting history, and `archive_completed_runs` performs copy + SHA-256 verification.
+- **Project-Agnostic Core:** UX prototyping, prototype rendering, and orchestration operate generically for any registered project, applying project-specific brand/design tokens only when configured.
 
 
