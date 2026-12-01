@@ -12,6 +12,8 @@ import type {
   CompanyRun,
   RealRepoApplyProposal,
   RealRepoApplyGrant,
+  ModelsConfigResponse,
+  RosterConfigResponse,
 } from '../types/company'
 
 const API_BASE = '/api'
@@ -143,6 +145,7 @@ export const api = {
     project_id?: string
     constraints?: string[]
     acceptance_criteria?: string[]
+    required_roles?: string[]
     target_repository?: string
     auto_run?: boolean
   }) =>
@@ -317,5 +320,22 @@ export const api = {
       },
       SYNC_OPERATION_TIMEOUT_MS
     ),
+
+  // 12. Runtime Model Discovery & Selection
+  getModels: (refresh: boolean = false) =>
+    request<ModelsConfigResponse>(refresh ? '/models?refresh=1' : '/models'),
+  setModelConfig: (data: { default_model?: string; role_models?: Record<string, string> }) =>
+    request<ModelsConfigResponse>('/models', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  // 13. Specialist Roster & Lean Mode Config
+  getRoster: () => request<RosterConfigResponse>('/roster'),
+  setRoster: (data: { enabled_roles?: string[]; lean_mode?: boolean }) =>
+    request<RosterConfigResponse>('/roster', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
 }
 

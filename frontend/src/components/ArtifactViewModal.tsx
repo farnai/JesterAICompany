@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { api } from '../api/client'
+import { useI18n } from '../i18n'
 
 interface ArtifactViewModalProps {
   artifactPath: string | null
@@ -16,6 +17,7 @@ export const ArtifactViewModal: React.FC<ArtifactViewModalProps> = ({
   const [loading, setLoading] = useState<boolean>(true)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState<boolean>(false)
+  const { t } = useI18n()
 
   useEffect(() => {
     if (!artifactPath) return
@@ -50,22 +52,22 @@ export const ArtifactViewModal: React.FC<ArtifactViewModalProps> = ({
       <div className="artifact-modal-card">
         <div className="artifact-modal-header">
           <div>
-            <span className="art-modal-tag">ARTIFACT INSPECTOR</span>
+            <span className="art-modal-tag">{t('artifact_inspector')}</span>
             <h3 className="art-modal-filename">{fileName}</h3>
             <code className="art-modal-path">{artifactPath}</code>
           </div>
           <div className="art-modal-actions">
             <button className="btn-secondary" onClick={handleCopy} type="button">
-              {copied ? 'Copied ✓' : 'Copy'}
+              {copied ? t('copied') : t('copy')}
             </button>
             <button className="btn-secondary" onClick={onClose} type="button">
-              Close
+              {t('close')}
             </button>
           </div>
         </div>
 
         <div className="artifact-modal-body">
-          {loading && <div className="art-loading">Loading verified artifact payload...</div>}
+          {loading && <div className="art-loading">{t('loading_artifact')}</div>}
           {error && <div className="art-error">{error}</div>}
           {!loading && !error && (
             <pre className="art-content-pre">

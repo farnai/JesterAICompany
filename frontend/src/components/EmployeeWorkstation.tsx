@@ -2,6 +2,7 @@ import React from 'react'
 import { RolePortrait, ROLE_PERSONA_NAMES } from './Portraits'
 import { normRole as normalizeRole } from './presentation'
 import type { EmployeeSummary, WorkItem } from '../types/company'
+import { translateRoleTitle, translateWorkstationStatus, useI18n } from '../i18n'
 
 type WorkstationStatus =
   | 'Available'
@@ -52,9 +53,11 @@ export const EmployeeWorkstation: React.FC<EmployeeWorkstationProps> = ({
   onInspectArtifact,
   anchorId,
 }) => {
+  const { lang } = useI18n()
   const normRole = normalizeRole(role)
   const personaName = ROLE_PERSONA_NAMES[normRole] || name || role.toUpperCase()
-  const displayTitle = title || `${role.charAt(0).toUpperCase() + role.slice(1)} Specialist`
+  const rawTitle = title || `${role.charAt(0).toUpperCase() + role.slice(1)} Specialist`
+  const displayTitle = translateRoleTitle(normRole, rawTitle, lang)
 
   // -------------------------------------------------------------------------
   // AVAILABLE (standby): compact portrait + identity, visually quieter
@@ -75,7 +78,7 @@ export const EmployeeWorkstation: React.FC<EmployeeWorkstationProps> = ({
             <span className="avail-role-label station-role-pill">{normRole.toUpperCase()}</span>
             <span className="avail-status-pill">
               <span className="avail-status-dot" />
-              Available
+              {translateWorkstationStatus('Available', lang)}
             </span>
           </div>
           <h4 className="avail-name-title">{personaName}</h4>
@@ -111,7 +114,7 @@ export const EmployeeWorkstation: React.FC<EmployeeWorkstationProps> = ({
           </span>
           <span className={`ws-status ws-status-${statusKey}`}>
             <span className="ws-status-dot" />
-            {status === 'Completed' ? 'Completed' : status}
+            {translateWorkstationStatus(status, lang)}
           </span>
         </div>
 

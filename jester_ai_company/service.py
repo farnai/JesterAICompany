@@ -474,6 +474,8 @@ class CompanyService:
         enable_engineering_pipeline: bool = True,
         durable_storage: Optional[DurableRunStorage] = None,
         is_production: bool = False,
+        lean_mode: bool = False,
+        enabled_roles: Optional[Sequence[str]] = None,
     ):
         self.repo_root = repo_root or Path(__file__).resolve().parent.parent
         self.company = company or create_default_company(self.repo_root)
@@ -482,6 +484,20 @@ class CompanyService:
         self.runtime = runtime or AntigravityRuntime(repo_root=self.repo_root)
         self.enable_engineering_pipeline = enable_engineering_pipeline
         self.is_production = is_production
+        self.lean_mode = bool(lean_mode)
+        all_specialist_roles = ("product", "ux", "developer", "qa", "research", "marketing")
+        if enabled_roles is not None:
+            cleaned_roles = [
+                str(r).strip().lower()
+                for r in enabled_roles
+                if str(r).strip().lower() in all_specialist_roles
+            ]
+            self._enabled_roles: List[str] = list(dict.fromkeys(cleaned_roles)) or ["developer"]
+        elif self.lean_mode:
+            # Lean Core Squad: Developer + UX Designer + QA
+            self._enabled_roles = ["developer", "ux", "qa"]
+        else:
+            self._enabled_roles = list(all_specialist_roles)
         self.executor = TaskExecutor(
             company=self.company,
             output_dir=str(self.output_dir),
@@ -505,6 +521,38 @@ class CompanyService:
         self._cancelled_runs: Set[str] = set()
         self.project_registry: ProjectRegistry = ProjectRegistry()
         self.knowledge_registry: ProjectKnowledgeRegistry = ProjectKnowledgeRegistry()
+
+    def get_roster_config(self) -> Dict[str, Any]:
+        """Return active specialist roster and lean_mode flag."""
+        all_specialist_roles = ["product", "ux", "developer", "qa", "research", "marketing"]
+        with self._state_lock:
+            return {
+                "lean_mode": bool(self.lean_mode),
+                "enabled_roles": list(self._enabled_roles),
+                "all_roles": all_specialist_roles,
+            }
+
+    def set_roster_config(
+        self,
+        enabled_roles: Optional[Sequence[str]] = None,
+        lean_mode: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Update active specialist roster (at least 1 specialist must remain enabled) and/or lean_mode."""
+        all_specialist_roles = ("product", "ux", "developer", "qa", "research", "marketing")
+        with self._state_lock:
+            if lean_mode is not None:
+                self.lean_mode = bool(lean_mode)
+            if enabled_roles is not None:
+                cleaned = [
+                    str(r).strip().lower()
+                    for r in enabled_roles
+                    if str(r).strip().lower() in all_specialist_roles
+                ]
+                deduped = list(dict.fromkeys(cleaned))
+                if not deduped:
+                    raise ValueError("At least one specialist role must remain enabled.")
+                self._enabled_roles = deduped
+            return self.get_roster_config()
 
     @classmethod
     def create_production(
@@ -5629,6 +5677,197 @@ class CompanyService:
         self.save_company_run(run)
         return findings
 
+    def _build_lean_plan_for_roles(
+        self,
+        objective: CompanyObjective,
+        roles: Sequence[str],
+        role_objectives: Optional[Dict[str, str]] = None,
+    ) -> CEOOrchestrationPlan:
+        """Build a clean, minimal, acyclic CEOOrchestrationPlan directly for the chosen roles."""
+        canonical_chain = ["research", "product", "ux", "developer"]
+        requested = [r.strip().lower() for r in roles if r.strip().lower() != "ceo"]
+        if "developer" in requested and "qa" in requested and len(requested) > 1:
+            requested = [r for r in requested if r != "qa"]
+
+        ordered: List[str] = [r for r in canonical_chain if r in requested]
+        for extra in requested:
+            if extra not in ordered:
+                ordered.append(extra)
+        if not ordered:
+            ordered = ["developer"]
+
+        expected_map = {
+            "research": ["research_report"],
+            "product": ["prd"],
+            "ux": ["ux_spec"],
+            "developer": ["code_patch"],
+            "marketing": ["marketing_brief"],
+            "qa": ["read_only_audit"],
+        }
+
+        work_items: List[CEOPlannedWorkItem] = []
+        created_ids_by_role: Dict[str, str] = {}
+        goal_desc = (objective.description or objective.title).strip()
+
+        for idx, role in enumerate(ordered, start=1):
+            wi_id = f"wi_{role}"
+            deps: List[str] = []
+            if role == "product" and "research" in created_ids_by_role:
+                deps.append(created_ids_by_role["research"])
+            elif role == "ux":
+                if "product" in created_ids_by_role:
+                    deps.append(created_ids_by_role["product"])
+                elif "research" in created_ids_by_role:
+                    deps.append(created_ids_by_role["research"])
+            elif role == "developer":
+                for upstream in ("product", "ux"):
+                    if upstream in created_ids_by_role:
+                        deps.append(created_ids_by_role[upstream])
+                if not deps and "research" in created_ids_by_role:
+                    deps.append(created_ids_by_role["research"])
+            elif role == "marketing" and "product" in created_ids_by_role:
+                deps.append(created_ids_by_role["product"])
+
+            item_obj = (role_objectives or {}).get(role) or f"{objective.title}: {goal_desc}"
+            wi = CEOPlannedWorkItem(
+                work_item_id=wi_id,
+                role=role,
+                objective=item_obj[:800],
+                depends_on=deps,
+                expected_outputs=list(expected_map.get(role, [f"{role}_report"])),
+                priority=idx,
+                capability="read_only_audit" if role == "qa" else None,
+            )
+            work_items.append(wi)
+            created_ids_by_role[role] = wi_id
+
+        plan = CEOOrchestrationPlan(
+            schema_version="1.0",
+            plan_id=f"plan_lean_{uuid.uuid4().hex[:8]}",
+            objective_id=objective.id,
+            version=1,
+            work_items=work_items,
+            completion_criteria=list(objective.acceptance_criteria) or [f"Complete objective: {objective.title}"],
+            constraints=list(objective.constraints),
+            task_category="SMALL_FEATURE" if "developer" in ordered else "RESEARCH",
+            allow_direct_developer=True,
+        )
+        validate_dag_structure(plan)
+        return plan
+
+    def _plan_company_run_lean(
+        self,
+        run: CompanyRun,
+        ceo_knowledge: Optional[Any],
+        plan_mono_start: float,
+    ) -> CompanyRun:
+        """Fast, frictionless planning path for Lean Mode (zero forced clarification pauses)."""
+        with self._state_lock:
+            enabled = list(self._enabled_roles)
+
+        ceo_model_invocations = 0
+        explicit_roles = [
+            str(r).strip().lower()
+            for r in (getattr(run.objective, "required_roles", None) or [])
+            if str(r).strip()
+        ]
+
+        role_objectives: Dict[str, str] = {}
+        if explicit_roles:
+            chosen_roles = explicit_roles
+            source_label = "DIRECT_DISPATCH"
+            task_cat = "SMALL_FEATURE" if "developer" in chosen_roles else "RESEARCH"
+            reasoning = f"Direct dispatch to Founder-selected roles: {chosen_roles}."
+        else:
+            actionable_enabled = [r for r in enabled if r != "qa"] or list(enabled)
+            if len(actionable_enabled) == 1:
+                chosen_roles = list(actionable_enabled)
+                source_label = "LEAN_ROSTER"
+                task_cat = "SMALL_FEATURE" if "developer" in chosen_roles else "RESEARCH"
+                reasoning = f"Single active specialist in roster ({chosen_roles[0]}) — dispatched directly."
+            else:
+                team_sel = self.select_company_team(run=run, project_knowledge=ceo_knowledge)
+                if getattr(team_sel, "decision_source", "") == "MODEL":
+                    ceo_model_invocations += 1
+                filtered = [r for r in team_sel.selected_roles if r in enabled]
+                if "developer" in filtered and "qa" in filtered and len(filtered) > 1:
+                    filtered = [r for r in filtered if r != "qa"]
+                if not filtered:
+                    filtered = ["developer"] if "developer" in enabled else [actionable_enabled[0]]
+                chosen_roles = filtered
+                source_label = getattr(team_sel, "decision_source", "LEAN_AUTO")
+                task_cat = team_sel.task_category
+                reasoning = team_sel.selection_reasoning
+                for req in getattr(team_sel, "role_requirements", []) or []:
+                    if getattr(req, "role", None) and getattr(req, "expected_deliverable", None):
+                        role_objectives[req.role] = f"{run.objective.title} — {req.expected_deliverable}"
+
+        plan = self._build_lean_plan_for_roles(
+            objective=run.objective,
+            roles=chosen_roles,
+            role_objectives=role_objectives,
+        )
+        planned_roles = [w.role for w in plan.work_items]
+        run.team_selection = {
+            "task_category": task_cat,
+            "complexity": "LOW",
+            "uncertainty": "LOW",
+            "risk": "LOW",
+            "selected_roles": planned_roles,
+            "actual_specialist_count": len(planned_roles),
+            "estimated_specialist_count": len(planned_roles),
+            "selection_reasoning": reasoning,
+            "avoidable_delegation_warnings": [],
+            "allow_direct_developer": True,
+            "decision_source": source_label,
+        }
+        run.add_event(
+            event_type="CEO_TEAM_SELECTED",
+            reason=f"Lean workforce selected: {planned_roles} (source: {source_label})",
+            details=dict(run.team_selection),
+        )
+        run.set_plan(plan)
+        run.transition_to(CompanyRunState.PLAN_READY)
+        run.add_event(
+            event_type="CEO_PLAN_ACCEPTED",
+            reason="Lean orchestration plan accepted",
+            details={
+                "plan_id": plan.plan_id,
+                "work_items_count": len(plan.work_items),
+                "task_category": plan.task_category,
+                "allow_direct_developer": True,
+                "lean_mode": True,
+            },
+        )
+
+        plan_elapsed_seconds = max(0.001, round(time.perf_counter() - plan_mono_start, 3))
+        if run.execution_telemetry and isinstance(run.execution_telemetry, dict):
+            try:
+                t_obj = RunExecutionTelemetry.from_dict(run.execution_telemetry)
+                t_obj.planned_specialists = list(planned_roles)
+                t_obj.specialist_count_planned = len(planned_roles)
+                t_obj.status = run.state
+                if ceo_model_invocations > 0:
+                    ceo_metric = t_obj.record_specialist_start(
+                        execution_id=f"exec_ceo_{uuid.uuid4().hex[:6]}",
+                        role="ceo",
+                        phase="planning",
+                    )
+                    t_obj.record_specialist_completion(
+                        execution_id=ceo_metric.execution_id,
+                        status="SUCCESS",
+                        duration_seconds=plan_elapsed_seconds,
+                        model_latency_seconds=plan_elapsed_seconds,
+                        model_invocation_count=ceo_model_invocations,
+                    )
+                run.execution_telemetry = t_obj.to_dict()
+                run.execution_telemetry["decision_source"] = source_label
+            except Exception as tel_exc:
+                logger.warning("Failed to record lean planning telemetry: %s", tel_exc)
+
+        self.save_company_run(run)
+        return run
+
     def plan_company_run(
         self,
         run_id: str,
@@ -5673,6 +5912,13 @@ class CompanyService:
                     catalog.load_excerpt(s, repository_revision=run.base_commit_hash or "HEAD", max_chars=2500)
                     for s in selected_sources
                 ]
+
+        if getattr(self, "lean_mode", False):
+            return self._plan_company_run_lean(
+                run=run,
+                ceo_knowledge=ceo_knowledge,
+                plan_mono_start=plan_mono_start,
+            )
 
         # STEP 23B.2: Controlled Decision Evaluation Loop
         decision: Optional[CEODecisionResult] = None

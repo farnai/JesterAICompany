@@ -189,18 +189,21 @@ class TestDEF018RuntimePromptDelivery:
         res = rt.execute(agent="ceo", prompt=big_prompt, timeout=30.0)
         assert res.success is True
 
-        # Command uses --print --input-format text (no truncated -p arg)
+        # Command uses --input-format stream-json --output-format stream-json (no truncated -p arg)
         cmd_passed = mock_popen.call_args.args[0]
-        assert "--print" in cmd_passed
         assert "--input-format" in cmd_passed
+        assert "stream-json" in cmd_passed
+        assert "--output-format" in cmd_passed
         assert "-p" not in cmd_passed
         assert mock_popen.call_args.kwargs.get("stdin") is not None
 
-        # Full prompt with tail JSON schema delivered intact via stdin!
+        # Full prompt with tail JSON schema delivered intact via NDJSON stdin!
         sent_input = mock_proc.communicate.call_args.kwargs.get("input")
-        assert sent_input == big_prompt
-        assert "PRESERVED_100" in sent_input
-        assert len(sent_input) == len(big_prompt)
+        sent_envelope = json.loads(sent_input.strip())
+        assert sent_envelope["event"] == "user"
+        assert sent_envelope["message"]["content"] == big_prompt
+        assert "PRESERVED_100" in sent_envelope["message"]["content"]
+        assert len(sent_envelope["message"]["content"]) == len(big_prompt)
 
     def test_oversized_prompt_fails_closed_without_silent_truncation(self):
         """build_command(use_stdin=False) > 28k and execute() > MAX_TOTAL_PROMPT_LEN fail closed."""

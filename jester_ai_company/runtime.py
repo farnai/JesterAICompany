@@ -17,9 +17,11 @@ Architecture:
 
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
+import json
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -37,6 +39,96 @@ _ACTIVE_SUBPROCESSES_LOCK = threading.RLock()
 _ACTIVE_SUBPROCESSES_BY_RUN: Dict[str, Set[subprocess.Popen]] = {}
 _CANCELLED_RUNTIME_RUNS: Set[str] = set()
 _RUNTIME_RUN_CONTEXT = threading.local()
+
+# Model validation & live discovery cache (Control Center Model Selector)
+MODEL_ID_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")
+_MODELS_CACHE_LOCK = threading.Lock()
+_MODELS_CACHE: Dict[str, Any] = {"fetched_at": 0.0, "models": []}
+_MODELS_CACHE_TTL_SECONDS = 60.0
+
+
+def validate_model_id(model: Optional[str]) -> Optional[str]:
+    """Validate an agy model identifier against a strict safe allowlist pattern.
+
+    Returns None for empty/None (meaning Auto / agy default), or the stripped model ID.
+    Raises ValueError on malformed or unsafe characters (prevents CLI flag injection).
+    """
+    if model is None:
+        return None
+    if not isinstance(model, str):
+        raise ValueError("Model identifier must be a string or null.")
+    cleaned = model.strip()
+    if not cleaned:
+        return None
+    if not MODEL_ID_PATTERN.match(cleaned):
+        raise ValueError(
+            f"Invalid model identifier '{model}'. Must match {MODEL_ID_PATTERN.pattern}."
+        )
+    return cleaned
+
+
+def parse_agy_models_output(raw_output: str) -> List[Dict[str, str]]:
+    """Parse `agy models` stdout into a structured list of {'id': ..., 'label': ...}."""
+    parsed: List[Dict[str, str]] = []
+    seen: Set[str] = set()
+    for line in (raw_output or "").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.lower().startswith("fetching "):
+            continue
+        if "\t" in stripped:
+            model_id, label = stripped.split("\t", 1)
+        else:
+            parts = stripped.split(None, 1)
+            model_id = parts[0]
+            label = parts[1] if len(parts) > 1 else parts[0]
+        model_id = model_id.strip()
+        label = label.strip() or model_id
+        if not MODEL_ID_PATTERN.match(model_id) or model_id in seen:
+            continue
+        seen.add(model_id)
+        parsed.append({"id": model_id, "label": label})
+    return parsed
+
+
+def list_available_agy_models(
+    force_refresh: bool = False,
+    timeout: float = 15.0,
+) -> List[Dict[str, str]]:
+    """Query `agy models` with a 60-second in-memory cache."""
+    now = time.monotonic()
+    with _MODELS_CACHE_LOCK:
+        if (
+            not force_refresh
+            and _MODELS_CACHE["models"]
+            and (now - float(_MODELS_CACHE["fetched_at"])) < _MODELS_CACHE_TTL_SECONDS
+        ):
+            return [dict(m) for m in _MODELS_CACHE["models"]]
+
+    agy_bin = shutil.which("agy")
+    if not agy_bin:
+        return []
+
+    try:
+        proc = subprocess.run(
+            [agy_bin, "models"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            shell=False,
+        )
+        if proc.returncode == 0:
+            models = parse_agy_models_output(proc.stdout)
+            with _MODELS_CACHE_LOCK:
+                _MODELS_CACHE["fetched_at"] = time.monotonic()
+                _MODELS_CACHE["models"] = models
+            return [dict(m) for m in models]
+    except Exception as exc:
+        logger.warning("Failed to list available agy models: %s", exc)
+
+    with _MODELS_CACHE_LOCK:
+        return [dict(m) for m in _MODELS_CACHE["models"]]
 
 
 @contextmanager
@@ -210,10 +302,69 @@ class AntigravityRuntime:
         self,
         repo_root: Optional[Path] = None,
         default_timeout: float = 600.0,
+        default_model: Optional[str] = None,
+        role_models: Optional[Dict[str, str]] = None,
     ):
         self.repo_root = (repo_root or Path(__file__).resolve().parent.parent).resolve()
         self.default_timeout = max(1.0, float(default_timeout))
         self._valid_roles: Set[str] = {agent["role"].lower() for agent in RECOGNIZED_AGENTS}
+        self._model_lock = threading.RLock()
+        env_model = os.environ.get("AGY_MODEL")
+        self._default_model: Optional[str] = validate_model_id(
+            default_model if default_model is not None else env_model
+        )
+        self._role_models: Dict[str, str] = {}
+        if role_models:
+            for r, m in role_models.items():
+                self.set_role_model(r, m)
+
+    @property
+    def default_model(self) -> Optional[str]:
+        """Return the globally configured model override, or None for agy default."""
+        with self._model_lock:
+            return self._default_model
+
+    @property
+    def role_models(self) -> Dict[str, str]:
+        """Return a copy of per-role model overrides."""
+        with self._model_lock:
+            return dict(self._role_models)
+
+    def set_default_model(self, model: Optional[str]) -> Optional[str]:
+        """Set or clear (None/empty) the global model override for all agents."""
+        validated = validate_model_id(model)
+        with self._model_lock:
+            self._default_model = validated
+            return self._default_model
+
+    def set_role_model(self, role: str, model: Optional[str]) -> Optional[str]:
+        """Set or clear (None/empty) a model override for a specific recognized agent role."""
+        normalized_role = (role or "").strip().lower()
+        if normalized_role not in self._valid_roles:
+            raise InvalidAgentError(
+                f"Invalid agent '{role}'. Must be one of registered roles: {sorted(self._valid_roles)}"
+            )
+        validated = validate_model_id(model)
+        with self._model_lock:
+            if validated is None:
+                self._role_models.pop(normalized_role, None)
+            else:
+                self._role_models[normalized_role] = validated
+            return validated
+
+    def get_model_for_agent(self, agent: str) -> Optional[str]:
+        """Resolve effective model for an agent: role override -> global default -> None (Auto)."""
+        normalized = (agent or "").strip().lower()
+        with self._model_lock:
+            return self._role_models.get(normalized) or self._default_model
+
+    def get_model_config(self) -> Dict[str, Any]:
+        """Return thread-safe snapshot of current model configuration."""
+        with self._model_lock:
+            return {
+                "default_model": self._default_model or "",
+                "role_models": dict(self._role_models),
+            }
 
     @property
     def valid_roles(self) -> Set[str]:
@@ -286,6 +437,8 @@ class AntigravityRuntime:
         target_workspace = (
             Path(workspace_dir).resolve() if workspace_dir is not None else self.repo_root
         )
+        effective_model = self.get_model_for_agent(validated_agent)
+        model_args: List[str] = ["--model", effective_model] if effective_model else []
 
         if use_stdin:
             return [
@@ -294,10 +447,12 @@ class AntigravityRuntime:
                 str(target_workspace),
                 "--agent",
                 validated_agent,
+                *model_args,
                 "--dangerously-skip-permissions",
-                "--print",
                 "--input-format",
-                "text",
+                "stream-json",
+                "--output-format",
+                "stream-json",
             ]
 
         if len(cleaned_prompt) > MAX_CLI_ARG_PROMPT_LEN:
@@ -312,6 +467,7 @@ class AntigravityRuntime:
             str(target_workspace),
             "--agent",
             validated_agent,
+            *model_args,
             "--dangerously-skip-permissions",
             "-p",
             cleaned_prompt,
@@ -405,7 +561,46 @@ class AntigravityRuntime:
                 _register_active_subprocess(active_run_id, proc)
                 try:
                     if use_stdin:
-                        stdout_str, stderr_str = proc.communicate(input=cleaned_prompt, timeout=exec_timeout)
+                        stdin_ndjson = (
+                            json.dumps(
+                                {"event": "user", "message": {"content": cleaned_prompt}},
+                                ensure_ascii=False,
+                            )
+                            + "\n"
+                        )
+                        raw_stdout, stderr_str = proc.communicate(
+                            input=stdin_ndjson, timeout=exec_timeout
+                        )
+                        stdout_str = raw_stdout
+                        # Extract clean response text from stream-json NDJSON output
+                        if raw_stdout:
+                            extracted_response: Optional[str] = None
+                            text_deltas: List[str] = []
+                            for line in raw_stdout.splitlines():
+                                sline = line.strip()
+                                if not sline.startswith("{"):
+                                    continue
+                                try:
+                                    evt = json.loads(sline)
+                                except Exception:
+                                    continue
+                                if not isinstance(evt, dict):
+                                    continue
+                                if evt.get("event") == "step_update":
+                                    su = evt.get("step_update") or {}
+                                    if isinstance(su, dict) and su.get("text_delta"):
+                                        text_deltas.append(str(su["text_delta"]))
+                                elif evt.get("event") == "result":
+                                    res_obj = evt.get("result") or {}
+                                    if isinstance(res_obj, dict):
+                                        if "response" in res_obj and res_obj["response"] is not None:
+                                            extracted_response = str(res_obj["response"])
+                                        if res_obj.get("status") == "ERROR" and res_obj.get("error"):
+                                            stderr_str = f"{stderr_str}\n{res_obj['error']}".strip()
+                            if extracted_response is not None:
+                                stdout_str = extracted_response
+                            elif text_deltas:
+                                stdout_str = "".join(text_deltas)
                     else:
                         stdout_str, stderr_str = proc.communicate(timeout=exec_timeout)
                     exit_code = proc.returncode

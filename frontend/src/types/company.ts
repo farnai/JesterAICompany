@@ -431,6 +431,7 @@ export interface CompanyRun {
   updated_at?: string
   completed_at?: string | null
   error?: string | null
+  blocked_reason?: string | null
 
   // Enriched fields from Control Center API
   selected_agents: string[]
@@ -674,6 +675,23 @@ export interface TeamEscalationRecord {
 // =============================================================================
 
 export type ViewMode = 'flow' | 'studio'
+
+export interface AgyModelOption {
+  id: string
+  label: string
+}
+
+export interface ModelsConfigResponse {
+  models: AgyModelOption[]
+  default_model: string
+  role_models: Record<string, string>
+}
+
+export interface RosterConfigResponse {
+  lean_mode: boolean
+  enabled_roles: string[]
+  all_roles: string[]
+}
 
 export interface UIState {
   activeView: ViewMode

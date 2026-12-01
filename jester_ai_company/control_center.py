@@ -60,6 +60,11 @@ from .design_approval import (
     DesignApprovalError,
     FounderDesignApproval,
 )
+from .runtime import (
+    InvalidAgentError,
+    list_available_agy_models,
+    validate_model_id,
+)
 from .orchestrator import (
     CompanyRun,
     CompanyRunState,
@@ -786,6 +791,34 @@ class ControlCenterHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, overview)
             return
 
+        # 3b. Model Discovery & Active Runtime Model Selection
+        if path == "/api/models":
+            refresh = query.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+            models = list_available_agy_models(force_refresh=refresh)
+            runtime = getattr(self.service, "runtime", None)
+            if runtime is not None and hasattr(runtime, "get_model_config"):
+                cfg = runtime.get_model_config()
+            else:
+                cfg = {"default_model": "", "role_models": {}}
+            self._send_json(HTTPStatus.OK, {
+                "models": models,
+                "default_model": cfg.get("default_model", ""),
+                "role_models": cfg.get("role_models", {}),
+            })
+            return
+
+        # 3c. Active Specialist Roster & Lean Mode Config
+        if path == "/api/roster":
+            if hasattr(self.service, "get_roster_config"):
+                self._send_json(HTTPStatus.OK, self.service.get_roster_config())
+            else:
+                self._send_json(HTTPStatus.OK, {
+                    "lean_mode": False,
+                    "enabled_roles": ["product", "ux", "developer", "qa", "research", "marketing"],
+                    "all_roles": ["product", "ux", "developer", "qa", "research", "marketing"],
+                })
+            return
+
         # 4. Company Detail
         if path == "/api/company":
             self._send_json(HTTPStatus.OK, self.service.get_company())
@@ -1093,6 +1126,63 @@ class ControlCenterHandler(BaseHTTPRequestHandler):
             self._send_error_json(HTTPStatus.BAD_REQUEST, "JSON body must be an object.")
             return
 
+        # 0. Update Runtime Model Selection (Control Center Model Selector)
+        if path == "/api/models":
+            runtime = getattr(self.service, "runtime", None)
+            if runtime is None or not hasattr(runtime, "set_default_model"):
+                self._send_error_json(
+                    HTTPStatus.BAD_REQUEST,
+                    "Active runtime does not support dynamic model configuration.",
+                )
+                return
+
+            try:
+                if "default_model" in payload:
+                    raw_default = payload.get("default_model")
+                    validate_model_id(raw_default)
+                    runtime.set_default_model(raw_default)
+
+                if "role_models" in payload:
+                    raw_roles = payload.get("role_models")
+                    if not isinstance(raw_roles, dict):
+                        self._send_error_json(
+                            HTTPStatus.BAD_REQUEST,
+                            "Field 'role_models' must be an object mapping role -> model_id.",
+                        )
+                        return
+                    for role_name, model_val in raw_roles.items():
+                        runtime.set_role_model(str(role_name), model_val)
+
+                cfg = runtime.get_model_config()
+                models = list_available_agy_models(force_refresh=False)
+                self._send_json(HTTPStatus.OK, {
+                    "models": models,
+                    "default_model": cfg.get("default_model", ""),
+                    "role_models": cfg.get("role_models", {}),
+                })
+            except (ValueError, InvalidAgentError) as exc:
+                self._send_error_json(HTTPStatus.BAD_REQUEST, str(exc))
+            except Exception as exc:
+                self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc))
+            return
+
+        # 0b. Update Active Specialist Roster & Lean Mode
+        if path == "/api/roster":
+            if not hasattr(self.service, "set_roster_config"):
+                self._send_error_json(HTTPStatus.BAD_REQUEST, "Service does not support dynamic roster config.")
+                return
+            try:
+                updated_roster = self.service.set_roster_config(
+                    enabled_roles=payload.get("enabled_roles"),
+                    lean_mode=payload.get("lean_mode"),
+                )
+                self._send_json(HTTPStatus.OK, updated_roster)
+            except ValueError as exc:
+                self._send_error_json(HTTPStatus.BAD_REQUEST, str(exc))
+            except Exception as exc:
+                self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc))
+            return
+
         # 1. Create Project
         if path == "/api/projects":
             project_id = payload.get("project_id")
@@ -1238,10 +1328,11 @@ class ControlCenterHandler(BaseHTTPRequestHandler):
                 self._send_error_json(HTTPStatus.BAD_REQUEST, "Field 'title' is required.")
                 return
 
-            description = payload.get("description", title)
+            description = str(payload.get("description") or "").strip() or str(title).strip()
             project_id = payload.get("project_id", "prj_jester")
             constraints = payload.get("constraints", [])
             acceptance_criteria = payload.get("acceptance_criteria", [])
+            required_roles = payload.get("required_roles", [])
             target_repository = payload.get("target_repository")
             auto_run = payload.get("auto_run", True)
             sync_exec = payload.get("sync", False)
@@ -1326,6 +1417,7 @@ class ControlCenterHandler(BaseHTTPRequestHandler):
                         acceptance_criteria=acceptance_criteria,
                         target_repository=target_repository,
                         project_id=project_id,
+                        required_roles=required_roles,
                     )
 
                     run = self.service.create_company_run(

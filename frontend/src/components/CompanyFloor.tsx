@@ -5,6 +5,7 @@ import { WorkforceConnectionOverlay } from './WorkforceConnectionOverlay'
 import { FounderClarificationCard } from './FounderClarificationCard'
 import { ceoPresence, normRole, roleLabel, sortRoles, CANONICAL_ROLE_ORDER } from './presentation'
 import type { CompanyRun, Employee, Task, TaskRun, VerificationResult } from '../types/company'
+import { translateCeoPresence, useI18n } from '../i18n'
 
 interface CompanyFloorProps {
   run: CompanyRun | null
@@ -20,6 +21,10 @@ interface CompanyFloorProps {
   activeTask?: Task | null
   taskRuns?: TaskRun[]
   verifications?: VerificationResult[]
+  enabledRoles?: string[]
+  leanMode?: boolean
+  onToggleRole?: (role: string) => Promise<any> | void
+  onToggleLeanMode?: (nextLean: boolean) => Promise<any> | void
 }
 
 export const CompanyFloor: React.FC<CompanyFloorProps> = ({
@@ -35,8 +40,13 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
   activeTask,
   taskRuns,
   verifications,
+  enabledRoles = ['developer', 'ux', 'qa', 'product', 'research', 'marketing'],
+  leanMode = true,
+  onToggleRole,
+  onToggleLeanMode,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const { lang, t } = useI18n()
 
   // ---------------------------------------------------------------------------
   // ACTIVE RUN TEAM — roles the CEO selected for THIS objective (real run data)
@@ -104,14 +114,33 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
       if (summary.status === 'BLOCKED') return 'Blocked'
     }
 
+    // Check actual planned work items for this role (work_item_id may be e.g. wi_product_micro_prd)
+    const roleItems = (run?.active_plan?.work_items || []).filter((wi) => normRole(wi.role) === norm)
+    if (roleItems.length > 0) {
+      const states = roleItems.map(
+        (wi) => run?.work_item_states?.[wi.work_item_id] || wi.state || 'PENDING'
+      )
+      if (states.some((st) => st === 'RUNNING')) return 'Working'
+      if (states.every((st) => st === 'COMPLETED')) return 'Completed'
+      if (states.some((st) => st === 'FAILED')) return 'Failed'
+      if (states.some((st) => st === 'BLOCKED')) return 'Blocked'
+      if (states.some((st) => st === 'PENDING' || st === 'READY')) {
+        return run?.state === 'RUNNING' ? 'Waiting' : 'Selected'
+      }
+    }
+
     const wiState = run?.work_item_states?.[`wi_${norm}`]
     if (wiState === 'COMPLETED') return 'Completed'
     if (wiState === 'RUNNING') return 'Working'
-    if (wiState === 'READY') return 'Working'
+    if (wiState === 'FAILED') return 'Failed'
+    if (wiState === 'BLOCKED') return 'Blocked'
+    if (wiState === 'PENDING' || wiState === 'READY') {
+      return run?.state === 'RUNNING' ? 'Waiting' : 'Selected'
+    }
 
-    if (run?.state === 'RUNNING') return run.is_active_execution ? 'Working' : 'Waiting'
     if (run?.state === 'READY_FOR_HUMAN_APPLY') return 'Completed'
     if (run?.state === 'COMPLETED') return 'Completed'
+    if (run?.state === 'RUNNING') return run.is_active_execution ? 'Working' : 'Waiting'
 
     return 'Selected'
   }
@@ -156,7 +185,14 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
   const reasoning = run?.selection_reasoning?.trim()
   const reasoningText = reasoning ? reasoning.charAt(0).toUpperCase() + reasoning.slice(1) : ''
 
-  const workforceLabel = projectName ? `Available ${projectName} workforce` : 'Available workforce'
+  const workforceLabel =
+    lang === 'ka'
+      ? projectName
+        ? `${projectName} · ${t('available_workforce_prefix')} ${t('available_workforce_suffix')}`
+        : `${t('available_workforce_prefix')} ${t('available_workforce_suffix')}`
+      : projectName
+      ? `Available ${projectName} workforce`
+      : 'Available workforce'
 
   return (
     <div
@@ -180,10 +216,10 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
             <RolePortrait role="owner" fill />
           </div>
           <div className="fl-founder-text">
-            <span className="fl-eyebrow fl-eyebrow-accent">Founder</span>
-            <strong className="fl-founder-name">You</strong>
+            <span className="fl-eyebrow fl-eyebrow-accent">{t('founder_eyebrow')}</span>
+            <strong className="fl-founder-name">{t('you')}</strong>
           </div>
-          <span className="fl-founder-motto">Set direction · Review · Approve · Ship</span>
+          <span className="fl-founder-motto">{t('founder_motto')}</span>
 
           {isHumanApprovalReady && onOpenApproval && (
             <button
@@ -192,7 +228,7 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
               data-testid="founder-review-btn"
               type="button"
             >
-              Review patch →
+              {t('review_patch_short')}
             </button>
           )}
         </div>
@@ -209,10 +245,10 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
 
           <div className="fl-ceo-body">
             <div className="fl-ceo-header-row">
-              <span className="fl-eyebrow">CEO · Executive Orchestrator</span>
+              <span className="fl-eyebrow">{t('ceo_eyebrow')}</span>
               <span className={`fl-ceo-status tone-${presence.tone}`}>
                 <span className={`fl-pulse-dot ${presence.active ? 'is-live' : ''}`} />
-                {presence.label}
+                {translateCeoPresence(presence.label, lang)}
                 {presence.active && (
                   <span className="fl-soundwave" aria-hidden="true">
                     <i />
@@ -225,18 +261,35 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
             </div>
             <h3 className="fl-ceo-name">{ceoName}</h3>
             <p className="fl-ceo-objective" title={objectiveTitle || undefined}>
-              <span className="fl-ceo-objective-label">Current objective:</span>{' '}
-              <span className="fl-ceo-objective-val">{objectiveTitle ? `“${objectiveTitle}”` : 'No active objective'}</span>
+              <span className="fl-ceo-objective-label">{t('current_objective_label')}</span>{' '}
+              <span className="fl-ceo-objective-val">{objectiveTitle ? `“${objectiveTitle}”` : t('no_active_objective')}</span>
             </p>
+            {(run?.state === 'FAILED' || run?.state === 'BLOCKED') && (run?.error || run?.blocked_reason) && (
+              <div
+                data-testid="ceo-run-error-banner"
+                style={{
+                  marginTop: '8px',
+                  padding: '6px 10px',
+                  borderRadius: '6px',
+                  backgroundColor: '#fef2f2',
+                  border: '1px solid #fecaca',
+                  color: '#991b1b',
+                  fontSize: '11.5px',
+                  lineHeight: 1.4,
+                }}
+              >
+                <strong>{t('run_failure_reason')}</strong> {run.error || run.blocked_reason}
+              </div>
+            )}
           </div>
 
           {/* CEO selection reasoning & Adaptive Team Selection (STEP 23B.3) */}
           <div className="fl-ceo-note" data-testid="agent-selection-bar">
-            <span className="fl-eyebrow">Adaptive Team Selection</span>
+            <span className="fl-eyebrow">{t('adaptive_team_selection')}</span>
             <strong className="fl-ceo-note-count">
               {selectedRoles.length > 0
-                ? `${selectedRoles.length} selected · ${availableRoles.length} available`
-                : 'No specialists selected yet'}
+                ? `${selectedRoles.length} ${t('selected_label')} · ${availableRoles.length} ${t('available_label')}`
+                : t('no_specialists_yet')}
             </strong>
 
             {run?.team_selection && (
@@ -271,7 +324,7 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
                     fontWeight: 500,
                   }}
                 >
-                  Complexity: {run.team_selection.complexity}
+                  {t('complexity_label')} {run.team_selection.complexity}
                 </span>
                 <span
                   style={{
@@ -282,7 +335,7 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
                     fontWeight: 500,
                   }}
                 >
-                  Uncertainty: {run.team_selection.uncertainty}
+                  {t('uncertainty_label')} {run.team_selection.uncertainty}
                 </span>
               </div>
             )}
@@ -293,7 +346,7 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
               </p>
             )}
 
-            {run?.team_selection?.avoidable_delegation_warnings && run.team_selection.avoidable_delegation_warnings.length > 0 && (
+            {selectedRoles.length > 0 && run?.team_selection?.avoidable_delegation_warnings && run.team_selection.avoidable_delegation_warnings.length > 0 && (
               <div
                 style={{
                   fontSize: '11px',
@@ -306,7 +359,7 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
                 }}
                 data-testid="efficiency-savings-note"
               >
-                ✓ {run.team_selection.avoidable_delegation_warnings[0]}
+                ✓ Minimal sufficient team: selected ({selectedRoles.length} {selectedRoles.length === 1 ? 'role' : 'roles'}) · {availableRoles.length} on standby
               </div>
             )}
 
@@ -501,7 +554,47 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* EXECUTION OBSERVABILITY & METRICS (STEP 23B.4)                      */}
+      {/* ACTIVE RUN TEAM (Placed directly under CEO so SVG lines never cross telemetry) */}
+      {/* =================================================================== */}
+      <section className="fl-team fl-team-active" aria-label="Active run team">
+        <header className="fl-team-head">
+          <h4>{t('active_run_team')}</h4>
+          <span>
+            {selectedRoles.length > 0
+              ? `${selectedRoles.length} ${t('selected_by_ceo')}`
+              : t('no_specialists_assigned')}
+          </span>
+        </header>
+
+        {selectedRoles.length > 0 && (
+          <div className="active-workstations-row" data-testid="flow-node-worker">
+            {selectedRoles.map((role) => {
+              const emp = getEmployeeByRole(role)
+              const summary = run?.employee_summaries?.find((s) => normRole(s.role) === role)
+              const workItem = run?.active_plan?.work_items?.find((wi) => normRole(wi.role) === role)
+
+              return (
+                <EmployeeWorkstation
+                  key={role}
+                  role={role}
+                  name={emp.name}
+                  title={emp.title}
+                  status={getEmployeeState(role)}
+                  summary={summary}
+                  workItem={workItem}
+                  isActiveWorkforce={true}
+                  anchorId={`anchor-worker-${role}`}
+                  onClick={() => onSelectEmployee?.(emp)}
+                  onInspectArtifact={onInspectArtifact}
+                />
+              )
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* =================================================================== */}
+      {/* EXECUTION OBSERVABILITY & METRICS (STEP 23B.4 — below org chart)    */}
       {/* =================================================================== */}
       {run && (
         <section
@@ -513,6 +606,7 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
             border: '1px solid #e2e8f0',
             borderRadius: '10px',
             padding: '12px 16px',
+            marginTop: '14px',
             marginBottom: '12px',
             boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
           }}
@@ -530,7 +624,7 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span style={{ fontSize: '14px' }}>⏱️</span>
               <h4 style={{ margin: 0, fontSize: '13px', fontWeight: 700, color: '#1e293b' }}>
-                Execution Observability & Performance
+                {t('exec_observability_title')}
               </h4>
               <span
                 style={{
@@ -555,22 +649,22 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
                 }}
                 data-testid="execution-mode-badge"
               >
-                {run.is_active_execution ? '● LIVE' : '○ PERSISTED SNAPSHOT'}
+                {run.is_active_execution ? t('live_badge') : t('persisted_badge')}
               </span>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ fontSize: '11px', color: '#64748b' }}>Total Elapsed:</span>
+              <span style={{ fontSize: '11px', color: '#64748b' }}>{t('total_elapsed')}</span>
               <strong style={{ fontSize: '13px', color: '#0f172a', fontFamily: 'monospace' }} data-testid="metric-total-duration">
                 {run.execution_telemetry?.duration_seconds !== null && run.execution_telemetry?.duration_seconds !== undefined
                   ? `${run.execution_telemetry.duration_seconds.toFixed(2)}s`
                   : run.completed_at && run.created_at
                   ? `${Math.max(0, (new Date(run.completed_at).getTime() - new Date(run.created_at).getTime()) / 1000).toFixed(2)}s`
                   : run.state === 'CREATED' && !run.is_active_execution
-                  ? 'Not started'
+                  ? t('not_started')
                   : run.is_active_execution
-                  ? 'In progress...'
-                  : 'Idle'}
+                  ? t('in_progress')
+                  : t('idle')}
               </strong>
             </div>
           </div>
@@ -585,42 +679,42 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
             }}
           >
             <div style={{ background: '#f8fafc', padding: '8px 10px', borderRadius: '6px', border: '1px solid #f1f5f9' }}>
-              <div style={{ fontSize: '10.5px', color: '#64748b', textTransform: 'uppercase' }}>Model Calls</div>
+              <div style={{ fontSize: '10.5px', color: '#64748b', textTransform: 'uppercase' }}>{t('model_calls')}</div>
               <div style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a', marginTop: '2px' }} data-testid="metric-model-calls">
                 {run.execution_telemetry?.total_model_invocations ?? ((run.ceo_invocation_count ?? 0) + (run.specialist_invocation_count ?? 0))}
               </div>
               <div style={{ fontSize: '10px', color: '#94a3b8' }}>
-                Latency: {run.execution_telemetry?.total_model_latency_seconds ? `${run.execution_telemetry.total_model_latency_seconds.toFixed(2)}s` : '0.00s'}
+                {t('latency')} {run.execution_telemetry?.total_model_latency_seconds ? `${run.execution_telemetry.total_model_latency_seconds.toFixed(2)}s` : '0.00s'}
               </div>
             </div>
 
             <div style={{ background: '#f8fafc', padding: '8px 10px', borderRadius: '6px', border: '1px solid #f1f5f9' }}>
-              <div style={{ fontSize: '10.5px', color: '#64748b', textTransform: 'uppercase' }}>Token Usage</div>
+              <div style={{ fontSize: '10.5px', color: '#64748b', textTransform: 'uppercase' }}>{t('token_usage')}</div>
               <div style={{ fontSize: '13px', fontWeight: 600, color: '#64748b', marginTop: '2px' }} data-testid="metric-token-usage">
                 {run.execution_telemetry?.total_tokens !== null && run.execution_telemetry?.total_tokens !== undefined
                   ? run.execution_telemetry.total_tokens.toLocaleString()
-                  : 'Unavailable'}
+                  : t('unavailable')}
               </div>
               <div style={{ fontSize: '10px', color: '#94a3b8' }}>
-                Cost: {run.execution_telemetry?.estimated_cost_usd !== null && run.execution_telemetry?.estimated_cost_usd !== undefined ? `$${run.execution_telemetry.estimated_cost_usd}` : 'Unavailable'}
+                {t('cost_label')} {run.execution_telemetry?.estimated_cost_usd !== null && run.execution_telemetry?.estimated_cost_usd !== undefined ? `$${run.execution_telemetry.estimated_cost_usd}` : t('unavailable')}
               </div>
             </div>
 
             <div style={{ background: '#f8fafc', padding: '8px 10px', borderRadius: '6px', border: '1px solid #f1f5f9' }}>
-              <div style={{ fontSize: '10.5px', color: '#64748b', textTransform: 'uppercase' }}>Workforce</div>
+              <div style={{ fontSize: '10.5px', color: '#64748b', textTransform: 'uppercase' }}>{t('workforce_metric')}</div>
               <div style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a', marginTop: '2px' }} data-testid="metric-workforce-count">
-                {run.execution_telemetry?.specialist_count_executed ?? (run.state === 'CREATED' ? 0 : (selectedRoles.length || 0))} / {run.execution_telemetry?.specialist_count_planned ?? (selectedRoles.length || 0)}
+                {run.execution_telemetry?.specialist_count_executed ?? (run.state === 'CREATED' ? 0 : (selectedRoles.length || 0))} / {Math.max(run.execution_telemetry?.specialist_count_planned ?? 0, selectedRoles.length)}
               </div>
-              <div style={{ fontSize: '10px', color: '#94a3b8' }}>executed / planned</div>
+              <div style={{ fontSize: '10px', color: '#94a3b8' }}>{t('executed_planned')}</div>
             </div>
 
             <div style={{ background: '#f8fafc', padding: '8px 10px', borderRadius: '6px', border: '1px solid #f1f5f9' }}>
-              <div style={{ fontSize: '10.5px', color: '#64748b', textTransform: 'uppercase' }}>Reliability</div>
+              <div style={{ fontSize: '10.5px', color: '#64748b', textTransform: 'uppercase' }}>{t('reliability')}</div>
               <div style={{ fontSize: '14px', fontWeight: 700, color: run.execution_telemetry?.total_errors ? '#dc2626' : '#16a34a', marginTop: '2px' }} data-testid="metric-reliability">
-                {run.execution_telemetry?.total_errors ?? 0} errors
+                {run.execution_telemetry?.total_errors ?? 0} {t('errors_word')}
               </div>
               <div style={{ fontSize: '10px', color: '#94a3b8' }}>
-                {run.execution_telemetry?.total_retries ?? 0} retries · {run.execution_telemetry?.team_escalation_count ?? run.escalation_count ?? 0} escalations
+                {run.execution_telemetry?.total_retries ?? 0} {t('retries_word')} · {run.execution_telemetry?.team_escalation_count ?? run.escalation_count ?? 0} {t('escalations_word')}
               </div>
             </div>
           </div>
@@ -679,44 +773,80 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* ACTIVE RUN TEAM                                                      */}
+      {/* SQUAD ROSTER TOGGLES — 1-click enable/disable specialists            */}
       {/* =================================================================== */}
-      <section className="fl-team fl-team-active" aria-label="Active run team">
-        <header className="fl-team-head">
-          <h4>Active run team</h4>
-          <span>
-            {selectedRoles.length > 0
-              ? `${selectedRoles.length} selected by the CEO for this objective`
-              : 'No specialists assigned to this run'}
-          </span>
-        </header>
-
-        {selectedRoles.length > 0 && (
-          <div className="active-workstations-row" data-testid="flow-node-worker">
-            {selectedRoles.map((role) => {
-              const emp = getEmployeeByRole(role)
-              const summary = run?.employee_summaries?.find((s) => normRole(s.role) === role)
-              const workItem = run?.active_plan?.work_items?.find((wi) => normRole(wi.role) === role)
-
+      {onToggleRole && (
+        <section
+          data-testid="squad-roster-bar"
+          style={{
+            background: '#ffffff',
+            border: '1px solid #e2e8f0',
+            borderRadius: '10px',
+            padding: '10px 14px',
+            marginBottom: '12px',
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '10px',
+          }}
+        >
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+            <strong style={{ fontSize: '12px', color: '#334155', marginRight: '4px' }}>
+              {t('active_agents_roster')}
+            </strong>
+            {CANONICAL_ROLE_ORDER.map((role) => {
+              const isOn = enabledRoles.includes(role)
               return (
-                <EmployeeWorkstation
+                <button
                   key={role}
-                  role={role}
-                  name={emp.name}
-                  title={emp.title}
-                  status={getEmployeeState(role)}
-                  summary={summary}
-                  workItem={workItem}
-                  isActiveWorkforce={true}
-                  anchorId={`anchor-worker-${role}`}
-                  onClick={() => onSelectEmployee?.(emp)}
-                  onInspectArtifact={onInspectArtifact}
-                />
+                  type="button"
+                  data-testid={`roster-toggle-${role}`}
+                  onClick={() => onToggleRole(role)}
+                  style={{
+                    padding: '4px 10px',
+                    borderRadius: '999px',
+                    fontSize: '11.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    border: isOn ? '1.5px solid #16a34a' : '1px solid #cbd5e1',
+                    background: isOn ? '#f0fdf4' : '#f8fafc',
+                    color: isOn ? '#15803d' : '#94a3b8',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                  }}
+                >
+                  <span>{isOn ? '●' : '○'}</span>
+                  <span>{roleLabel(role)}</span>
+                  <span style={{ fontSize: '10px', opacity: 0.85 }}>
+                    ({isOn ? t('role_on') : t('role_off')})
+                  </span>
+                </button>
               )
             })}
           </div>
-        )}
-      </section>
+          {onToggleLeanMode && (
+            <button
+              type="button"
+              data-testid="lean-mode-toggle"
+              onClick={() => onToggleLeanMode(!leanMode)}
+              style={{
+                padding: '4px 10px',
+                borderRadius: '999px',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                border: leanMode ? '1.5px solid #ea580c' : '1px solid #cbd5e1',
+                background: leanMode ? '#fff7ed' : '#f8fafc',
+                color: leanMode ? '#c2410c' : '#475569',
+              }}
+            >
+              {leanMode ? t('lean_mode_badge') : t('strict_mode_badge')}
+            </button>
+          )}
+        </section>
+      )}
 
       {/* =================================================================== */}
       {/* AVAILABLE WORKFORCE — company members on standby for this run        */}
@@ -725,24 +855,29 @@ export const CompanyFloor: React.FC<CompanyFloorProps> = ({
         <section className="fl-team fl-team-available" aria-label="Available workforce">
           <header className="fl-team-head">
             <h4>{workforceLabel}</h4>
-            <span>Standby · not selected for this run</span>
+            <span>{t('standby_not_selected')}</span>
           </header>
 
           <div className="available-workstations-flex">
             {availableRoles.map((role) => {
               const emp = getEmployeeByRole(role)
+              const isRoleEnabled = enabledRoles.includes(role)
               return (
-                <EmployeeWorkstation
+                <div
                   key={role}
-                  role={role}
-                  name={emp.name}
-                  title={emp.title}
-                  status="Available"
-                  isActiveWorkforce={false}
-                  anchorId={`anchor-worker-${role}`}
-                  onClick={() => onSelectEmployee?.(emp)}
-                  onInspectArtifact={onInspectArtifact}
-                />
+                  style={{ opacity: isRoleEnabled ? 1 : 0.45, transition: 'opacity 0.15s ease' }}
+                >
+                  <EmployeeWorkstation
+                    role={role}
+                    name={emp.name}
+                    title={emp.title}
+                    status="Available"
+                    isActiveWorkforce={false}
+                    anchorId={`anchor-worker-${role}`}
+                    onClick={() => onSelectEmployee?.(emp)}
+                    onInspectArtifact={onInspectArtifact}
+                  />
+                </div>
               )
             })}
           </div>

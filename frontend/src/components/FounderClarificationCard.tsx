@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import type { CompanyRun } from '../types/company'
+import { useI18n } from '../i18n'
 
 interface FounderClarificationCardProps {
   run: CompanyRun
@@ -15,6 +16,7 @@ export const FounderClarificationCard: React.FC<FounderClarificationCardProps> =
   const [response, setResponse] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const { t } = useI18n()
 
   const request = run.clarification_request
   const question = request?.question || 'Please clarify the business requirements for this objective.'
@@ -85,7 +87,7 @@ export const FounderClarificationCard: React.FC<FounderClarificationCardProps> =
               color: '#ea580c',
             }}
           >
-            CEO Clarification Request
+            {t('ceo_clarification_req')}
           </span>
         </div>
         <span
@@ -97,7 +99,7 @@ export const FounderClarificationCard: React.FC<FounderClarificationCardProps> =
             borderRadius: '12px',
           }}
         >
-          Investigation count: {run.investigation_count ?? 0} / {run.max_investigations ?? 2}
+          {t('investigation_count')} {run.investigation_count ?? 0} / {run.max_investigations ?? 2}
         </span>
       </div>
 
@@ -111,7 +113,7 @@ export const FounderClarificationCard: React.FC<FounderClarificationCardProps> =
             marginBottom: '4px',
           }}
         >
-          What CEO needs to know:
+          {t('what_ceo_needs')}
         </h4>
         <div
           data-testid="clarification-question"
@@ -140,7 +142,7 @@ export const FounderClarificationCard: React.FC<FounderClarificationCardProps> =
             marginBottom: '3px',
           }}
         >
-          Why this information matters:
+          {t('why_it_matters')}
         </h4>
         <p
           data-testid="clarification-reason"
@@ -172,7 +174,7 @@ export const FounderClarificationCard: React.FC<FounderClarificationCardProps> =
         >
           {knownFacts.length > 0 && (
             <div>
-              <strong style={{ color: '#1A1A18' }}>Known Facts: </strong>
+              <strong style={{ color: '#1A1A18' }}>{t('known_facts')} </strong>
               <span style={{ color: '#5A5A52' }}>{knownFacts.join(' · ')}</span>
             </div>
           )}
@@ -184,7 +186,7 @@ export const FounderClarificationCard: React.FC<FounderClarificationCardProps> =
           )}
           {findings.length > 0 && (
             <div>
-              <strong style={{ color: '#1A1A18' }}>Investigation Findings: </strong>
+              <strong style={{ color: '#1A1A18' }}>{t('investigation_findings')} </strong>
               <span style={{ color: '#5A5A52' }}>{findings.join(' · ')}</span>
             </div>
           )}
@@ -198,7 +200,7 @@ export const FounderClarificationCard: React.FC<FounderClarificationCardProps> =
             data-testid="clarification-input"
             value={response}
             onChange={(e) => setResponse(e.target.value)}
-            placeholder="Type your direction or clarification to the CEO here..."
+            placeholder={t('clarification_placeholder')}
             rows={2}
             style={{
               width: '100%',
@@ -237,8 +239,8 @@ export const FounderClarificationCard: React.FC<FounderClarificationCardProps> =
               }}
             >
               {submitting || isSubmitting
-                ? 'Resuming Run...'
-                : 'Submit Clarification & Resume'}
+                ? t('submitting')
+                : t('submit_clarification_btn')}
             </button>
           </div>
         </div>

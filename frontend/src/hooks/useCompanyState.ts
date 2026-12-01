@@ -10,6 +10,7 @@ import type {
   VerificationResult,
   ChatMessage,
   CompanyRun,
+  AgyModelOption,
 } from '../types/company'
 
 export function useCompanyState(pollInterval: number = 4000) {
@@ -26,6 +27,11 @@ export function useCompanyState(pollInterval: number = 4000) {
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
   const [selectedProjectId, setSelectedProjectId] = useState<string>('prj_jester')
   const [proposalDiffs, setProposalDiffs] = useState<Record<string, string>>({})
+  const [availableModels, setAvailableModels] = useState<AgyModelOption[]>([])
+  const [selectedModel, setSelectedModel] = useState<string>('')
+  const [roleModels, setRoleModels] = useState<Record<string, string>>({})
+  const [enabledRoles, setEnabledRoles] = useState<string[]>(['developer', 'ux', 'qa'])
+  const [leanMode, setLeanMode] = useState<boolean>(true)
 
   const [loading, setLoading] = useState<boolean>(true)
   const [error, setError] = useState<string | null>(null)
@@ -79,6 +85,25 @@ export function useCompanyState(pollInterval: number = 4000) {
 
   useEffect(() => {
     fetchState(true)
+    if (typeof api.getModels === 'function') {
+      api
+        .getModels(false)
+        .then((res) => {
+          if (res?.models) setAvailableModels(res.models)
+          if (typeof res?.default_model === 'string') setSelectedModel(res.default_model)
+          if (res?.role_models) setRoleModels(res.role_models)
+        })
+        .catch(() => {})
+    }
+    if (typeof api.getRoster === 'function') {
+      api
+        .getRoster()
+        .then((res) => {
+          if (Array.isArray(res?.enabled_roles)) setEnabledRoles(res.enabled_roles)
+          if (typeof res?.lean_mode === 'boolean') setLeanMode(res.lean_mode)
+        })
+        .catch(() => {})
+    }
 
     if (pollInterval > 0) {
       pollingRef.current = setInterval(() => {
@@ -209,6 +234,7 @@ export function useCompanyState(pollInterval: number = 4000) {
     project_id?: string
     constraints?: string[]
     acceptance_criteria?: string[]
+    required_roles?: string[]
     target_repository?: string
   }) => {
     const res = await api.createCompanyRun({
@@ -314,6 +340,37 @@ export function useCompanyState(pollInterval: number = 4000) {
     return res
   }
 
+  const updateModelConfig = async (data: {
+    default_model?: string
+    role_models?: Record<string, string>
+  }) => {
+    const res = await api.setModelConfig(data)
+    if (res?.models) setAvailableModels(res.models)
+    if (typeof res?.default_model === 'string') setSelectedModel(res.default_model)
+    if (res?.role_models) setRoleModels(res.role_models)
+    return res
+  }
+
+  const updateRosterConfig = async (data: {
+    enabled_roles?: string[]
+    lean_mode?: boolean
+  }) => {
+    const res = await api.setRoster(data)
+    if (Array.isArray(res?.enabled_roles)) setEnabledRoles(res.enabled_roles)
+    if (typeof res?.lean_mode === 'boolean') setLeanMode(res.lean_mode)
+    return res
+  }
+
+  const toggleRoleEnabled = async (role: string) => {
+    const norm = role.toLowerCase().trim()
+    const isCurrentlyOn = enabledRoles.includes(norm)
+    const next = isCurrentlyOn
+      ? enabledRoles.filter((r) => r !== norm)
+      : [...enabledRoles, norm]
+    if (next.length === 0) return // keep at least 1 enabled
+    return updateRosterConfig({ enabled_roles: next })
+  }
+
   return {
     // Raw Domain State
     overview,
@@ -328,6 +385,11 @@ export function useCompanyState(pollInterval: number = 4000) {
     activeCompanyRun,
     activeProject,
     proposalDiffs,
+    availableModels,
+    selectedModel,
+    roleModels,
+    enabledRoles,
+    leanMode,
     loading,
     error,
     // Derived Domain State
@@ -355,6 +417,9 @@ export function useCompanyState(pollInterval: number = 4000) {
     sendChat,
     executeTask,
     remediateTask,
+    updateModelConfig,
+    updateRosterConfig,
+    toggleRoleEnabled,
   }
 }
 

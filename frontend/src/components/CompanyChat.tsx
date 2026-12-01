@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react'
 import type { ChatMessage } from '../types/company'
+import { useI18n } from '../i18n'
 
 interface CompanyChatProps {
   isOpen: boolean
@@ -26,6 +27,7 @@ export const CompanyChat: React.FC<CompanyChatProps> = ({
   const [inputVal, setInputVal] = useState('')
   const [sending, setSending] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
+  const { t } = useI18n()
 
   const scrollToBottom = () => {
     if (typeof messagesEndRef.current?.scrollIntoView === 'function') {
@@ -70,7 +72,7 @@ export const CompanyChat: React.FC<CompanyChatProps> = ({
           data-testid="chat-launcher-btn"
         >
           <span>💬</span>
-          <span>Company Chat</span>
+          <span>{t('company_chat')}</span>
           <span className="chat-count-badge" data-testid="chat-count-badge">
             {messages.length}
           </span>
@@ -83,9 +85,9 @@ export const CompanyChat: React.FC<CompanyChatProps> = ({
           <div className="chat-header">
             <div className="chat-header-title">
               <span>💬</span>
-              <span>Company Chat</span>
+              <span>{t('company_chat')}</span>
               <span style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 500 }}>
-                · Direct Channel
+                {t('direct_channel')}
               </span>
             </div>
             <button
@@ -101,7 +103,7 @@ export const CompanyChat: React.FC<CompanyChatProps> = ({
           <div className="chat-messages-stream" data-testid="chat-message-stream">
             {messages.length === 0 ? (
               <div style={{ color: 'var(--text-muted)', fontSize: '13px', textAlign: 'center', marginTop: '20px' }}>
-                Connecting to CEO and workforce...
+                {t('connecting_ceo')}
               </div>
             ) : (
               messages.map((msg) => {
@@ -113,7 +115,7 @@ export const CompanyChat: React.FC<CompanyChatProps> = ({
                     data-testid={`chat-bubble-${msg.id}`}
                   >
                     <div className="chat-sender-label">
-                      {isOwner ? 'You (Founder)' : msg.sender_name || 'CEO Agent'}
+                      {isOwner ? t('you_founder') : msg.sender_name || 'CEO Agent'}
                     </div>
                     <div style={{ whiteSpace: 'pre-line' }}>{msg.content}</div>
                   </div>

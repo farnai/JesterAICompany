@@ -1,5 +1,6 @@
 import React from 'react'
 import type { CompanyRun } from '../types/company'
+import { useI18n } from '../i18n'
 
 interface RunHistoryViewProps {
   runs: CompanyRun[]
@@ -12,16 +13,17 @@ export const RunHistoryView: React.FC<RunHistoryViewProps> = ({
   selectedRunId,
   onSelectRun,
 }) => {
+  const { t } = useI18n()
   return (
     <div className="run-history-container" data-testid="run-history-view">
       <div className="view-header-strip">
         <div>
-          <h2 className="view-main-title">Durable Company Run History</h2>
+          <h2 className="view-main-title">{t('history_title')}</h2>
           <p className="view-sub-title">
-            Persisted execution runs loaded directly from durable storage (<code>.runs/company_runs</code>)
+            {t('history_sub')} (<code>.runs/company_runs</code>)
           </p>
         </div>
-        <span className="runs-count-pill">{runs.length} runs recorded</span>
+        <span className="runs-count-pill">{runs.length} {t('runs_recorded')}</span>
       </div>
 
       {runs.length > 0 ? (
@@ -29,14 +31,14 @@ export const RunHistoryView: React.FC<RunHistoryViewProps> = ({
           <table className="run-history-table">
             <thead>
               <tr>
-                <th>Run ID</th>
-                <th>Objective</th>
-                <th>Project</th>
-                <th>Created</th>
-                <th>Status</th>
-                <th>Workforce</th>
+                <th>{t('col_run_id')}</th>
+                <th>{t('col_objective')}</th>
+                <th>{t('col_project')}</th>
+                <th>{t('col_created')}</th>
+                <th>{t('col_status')}</th>
+                <th>{t('col_workforce')}</th>
                 <th>QA</th>
-                <th>Action</th>
+                <th>{t('col_action')}</th>
               </tr>
             </thead>
             <tbody>
@@ -108,7 +110,7 @@ export const RunHistoryView: React.FC<RunHistoryViewProps> = ({
                         }}
                         type="button"
                       >
-                        {isSelected ? 'Loaded ✓' : 'Load Floor ➔'}
+                        {isSelected ? t('loaded_check') : t('load_floor')}
                       </button>
                     </td>
                   </tr>
@@ -119,7 +121,7 @@ export const RunHistoryView: React.FC<RunHistoryViewProps> = ({
         </div>
       ) : (
         <div className="empty-panel-notice">
-          <span>No historical company runs found in durable storage.</span>
+          <span>{t('no_history')}</span>
         </div>
       )}
     </div>

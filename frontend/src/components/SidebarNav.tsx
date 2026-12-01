@@ -1,5 +1,6 @@
 import React from 'react'
 import type { NavigationTab, RepositoryProject, CompanyRun } from '../types/company'
+import { useI18n } from '../i18n'
 
 interface SidebarNavProps {
   activeTab: NavigationTab
@@ -21,6 +22,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   pendingApprovalCount,
   activeRun: _activeRun,
 }) => {
+  const { lang, toggleLanguage, t } = useI18n()
   const navItems: {
     id: NavigationTab
     label: string
@@ -29,7 +31,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   }[] = [
     {
       id: 'floor',
-      label: 'Company Floor',
+      label: t('nav_floor'),
       iconSvg: (
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
@@ -39,7 +41,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     },
     {
       id: 'objective',
-      label: 'New Objective',
+      label: t('nav_objective'),
       iconSvg: (
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <circle cx="12" cy="12" r="10" />
@@ -50,7 +52,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     },
     {
       id: 'history',
-      label: 'Run History',
+      label: t('nav_history'),
       iconSvg: (
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <circle cx="12" cy="12" r="10" />
@@ -60,7 +62,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     },
     {
       id: 'approvals',
-      label: 'Approvals',
+      label: t('nav_approvals'),
       badge: pendingApprovalCount,
       iconSvg: (
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -71,7 +73,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     },
     {
       id: 'projects',
-      label: 'Projects',
+      label: t('nav_projects'),
       iconSvg: (
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
@@ -80,7 +82,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     },
     {
       id: 'artifacts',
-      label: 'Artifacts',
+      label: t('nav_artifacts'),
       iconSvg: (
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -93,7 +95,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     },
     {
       id: 'git',
-      label: 'Git & Repositories',
+      label: t('nav_git'),
       iconSvg: (
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <circle cx="18" cy="18" r="3" />
@@ -105,7 +107,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     },
     {
       id: 'settings',
-      label: 'Settings',
+      label: t('nav_settings'),
       iconSvg: (
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <circle cx="12" cy="12" r="3" />
@@ -148,16 +150,35 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               />
             </svg>
           </div>
-          <div className="brand-title-wrap">
-            <div className="brand-name-line">
-              <span className="brand-name">JesterAI</span>
-              <span className="brand-chevron">&rsaquo;</span>
+          <div className="brand-title-wrap" style={{ flex: 1 }}>
+            <div className="brand-name-line" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>
+                <span className="brand-name">JesterAI</span>
+                <span className="brand-chevron">&rsaquo;</span>
+              </span>
+              <button
+                type="button"
+                onClick={toggleLanguage}
+                data-testid="sidebar-lang-btn"
+                style={{
+                  padding: '2px 7px',
+                  borderRadius: '999px',
+                  border: '1px solid var(--border-soft, #e2e8f0)',
+                  background: lang === 'ka' ? '#fff7ed' : '#f8fafc',
+                  color: lang === 'ka' ? '#c2410c' : '#475569',
+                  fontSize: '10.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                {lang === 'ka' ? 'ქარ / EN' : 'EN / ქარ'}
+              </button>
             </div>
-            <div className="brand-control-label">Control Center</div>
+            <div className="brand-control-label">{t('control_center')}</div>
           </div>
         </div>
         <div className="brand-tagline">
-          Human-Directed<br />Autonomous Workforce
+          {t('brand_tagline_1')}<br />{t('brand_tagline_2')}
         </div>
       </div>
 
@@ -188,12 +209,12 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       {/* Target Project & Repository Context Boundary */}
       <div className="sidebar-project-context" data-testid="project-repository-context">
         <div className="context-card-header">
-          <span className="context-section-label">Current Project</span>
+          <span className="context-section-label">{t('current_project')}</span>
           <span
             className={`guard-badge ${isTargetClean ? 'guard-active' : 'guard-warning'}`}
             data-testid="repo-guard-badge"
           >
-            ● {isTargetClean ? 'GUARD ACTIVE' : 'GUARD CHECK'}
+            ● {isTargetClean ? t('guard_active') : t('guard_check')}
           </span>
         </div>
 
@@ -213,15 +234,15 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
 
         <div className="context-details-grid">
           <div className="context-meta-row">
-            <span className="meta-key">Project ID</span>
+            <span className="meta-key">{t('project_id')}</span>
             <code className="meta-val">{activeProject?.project_id || 'prj_jester'}</code>
           </div>
           <div className="context-meta-row">
-            <span className="meta-key">Repository</span>
+            <span className="meta-key">{t('repository')}</span>
             <code className="meta-val">{activeProject?.repository.repository_id || 'repo_jester'}</code>
           </div>
           <div className="context-meta-row">
-            <span className="meta-key">Branch</span>
+            <span className="meta-key">{t('branch')}</span>
             <span className="meta-val branch-tag">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <circle cx="18" cy="18" r="3" />
@@ -243,16 +264,16 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             </code>
           </div>
           <div className="context-meta-row">
-            <span className="meta-key">Working Tree</span>
+            <span className="meta-key">{t('working_tree')}</span>
             <span className="meta-val tree-status">
               <span className={`tree-dot ${dirtyCount > 0 ? 'dot-dirty' : 'dot-clean'}`} />
-              {dirtyCount > 0 ? `${dirtyCount} modified` : 'Clean'}
+              {dirtyCount > 0 ? `${dirtyCount} ${t('modified_count')}` : t('clean')}
             </span>
           </div>
           <div className="context-meta-row">
-            <span className="meta-key">Status</span>
+            <span className="meta-key">{t('status')}</span>
             <span className="meta-val status-badge-clean">
-              ✓ Clean (tracked)
+              {t('clean_tracked')}
             </span>
           </div>
         </div>

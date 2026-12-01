@@ -15,9 +15,11 @@ import { CompanyChat } from './components/CompanyChat'
 import { TaskDossierModal } from './components/TaskDossierModal'
 import { EmployeeDossierModal } from './components/EmployeeDossierModal'
 import { QARemediationModal } from './components/QARemediationModal'
-import type { Employee, Task, ViewMode, NavigationTab } from './types/company'
+import type { Employee, Task, ViewMode, NavigationTab } from '../src/types/company'
+import { useI18n } from './i18n'
 
 export default function App() {
+  const { t } = useI18n()
   // 1. Single Source of Truth: Real Company State Layer from Backend
   const {
     agents,
@@ -30,6 +32,11 @@ export default function App() {
     activeCompanyRun,
     activeProject,
     proposalDiffs,
+    availableModels,
+    selectedModel,
+    roleModels,
+    enabledRoles,
+    leanMode,
     companyName,
     companyHealth,
     hasQAFailure,
@@ -48,6 +55,9 @@ export default function App() {
     sendChat,
     executeTask,
     remediateTask,
+    updateModelConfig,
+    updateRosterConfig,
+    toggleRoleEnabled,
   } = useCompanyState(3000)
 
   // 2. Presentation State
@@ -157,6 +167,9 @@ export default function App() {
                 project={activeProject}
                 projects={repositoryProjects}
                 onSelectProject={selectProject}
+                availableModels={availableModels}
+                selectedModel={selectedModel}
+                onSelectModel={(modelId) => updateModelConfig({ default_model: modelId })}
               />
 
               {/* 2. Current Objective & Real Lifecycle Stepper Header */}
@@ -191,6 +204,10 @@ export default function App() {
                     activeTask={activeTask}
                     taskRuns={runs}
                     verifications={verifications}
+                    enabledRoles={enabledRoles}
+                    leanMode={leanMode}
+                    onToggleRole={toggleRoleEnabled}
+                    onToggleLeanMode={(next) => updateRosterConfig({ lean_mode: next })}
                   />
 
                   {/* Secondary tasks inspection helper for non-dominating test access */}
@@ -284,9 +301,9 @@ export default function App() {
             {activeNavTab === 'approvals' && (
               <div className="approvals-view-container" style={{ padding: '10px' }}>
                 <div className="view-header-strip" style={{ marginBottom: '20px' }}>
-                  <h2 className="view-main-title">Pending Human Authority Gates</h2>
+                  <h2 className="view-main-title">{t('approvals_title')}</h2>
                   <p className="view-sub-title">
-                    All proposals requiring explicit Founder authorization before real repository apply.
+                    {t('approvals_sub')}
                   </p>
                 </div>
 
@@ -326,14 +343,14 @@ export default function App() {
                           }}
                           type="button"
                         >
-                          Review & Authorize ➔
+                          {t('review_authorize_cta')}
                         </button>
                       </div>
                     ))}
                   </div>
                 ) : (
                   <div className="empty-panel-notice">
-                    <span>No proposals currently awaiting Founder approval. All gates clear.</span>
+                    <span>{t('no_pending_approvals')}</span>
                   </div>
                 )}
               </div>
@@ -343,9 +360,9 @@ export default function App() {
             {activeNavTab === 'projects' && (
               <div style={{ padding: '10px' }}>
                 <div className="view-header-strip" style={{ marginBottom: '20px' }}>
-                  <h2 className="view-main-title">Registered Repository Projects</h2>
+                  <h2 className="view-main-title">{t('projects_title')}</h2>
                   <p className="view-sub-title">
-                    Configured projects and containment policies registered under ProjectRegistry.
+                    {t('projects_sub')}
                   </p>
                 </div>
 
@@ -367,7 +384,7 @@ export default function App() {
                       </p>
                       <div style={{ fontSize: '11px' }}>
                         <div>Root: <code>{p.repository.root_path}</code></div>
-                        <div>Branch: <code>{p.repository.target_branch}</code></div>
+                        <div>{t('branch')}: <code>{p.repository.target_branch}</code></div>
                       </div>
                     </div>
                   ))}
@@ -379,9 +396,9 @@ export default function App() {
             {activeNavTab === 'artifacts' && (
               <div style={{ padding: '10px' }}>
                 <div className="view-header-strip" style={{ marginBottom: '20px' }}>
-                  <h2 className="view-main-title">Workspace Artifacts Catalog</h2>
+                  <h2 className="view-main-title">{t('artifacts_title')}</h2>
                   <p className="view-sub-title">
-                    Cryptographically tracked specifications, code patches, and verification reports.
+                    {t('artifacts_sub')}
                   </p>
                 </div>
 
@@ -405,7 +422,7 @@ export default function App() {
                           onClick={() => setInspectingArtifactPath(art.path)}
                           type="button"
                         >
-                          View Content ➔
+                          {t('view_content')}
                         </button>
                       </div>
                     </div>
@@ -418,9 +435,9 @@ export default function App() {
             {activeNavTab === 'settings' && (
               <div style={{ padding: '10px' }}>
                 <div className="view-header-strip" style={{ marginBottom: '20px' }}>
-                  <h2 className="view-main-title">Company Settings & System Boundaries</h2>
+                  <h2 className="view-main-title">{t('settings_title')}</h2>
                   <p className="view-sub-title">
-                    Operational runtime parameters, security containment, and authority protocols.
+                    {t('settings_sub')}
                   </p>
                 </div>
 
@@ -436,19 +453,93 @@ export default function App() {
                   }}
                 >
                   <div>
-                    <strong>Company Engine Status:</strong> <span>{companyHealth}</span>
+                    <strong>{t('engine_status')}</strong> <span>{companyHealth}</span>
                   </div>
                   <div>
-                    <strong>Execution Boundary:</strong> <span>CompanyService / AntigravityRuntime</span>
+                    <strong>{t('exec_boundary')}</strong> <span>CompanyService / AntigravityRuntime</span>
                   </div>
                   <div>
-                    <strong>Durable Storage Mode:</strong> <code>.runs (PRODUCTION_DURABLE)</code>
+                    <strong>{t('durable_storage_mode')}</strong> <code>.runs (PRODUCTION_DURABLE)</code>
                   </div>
                   <div>
-                    <strong>Target Identity Guard:</strong> <span style={{ color: 'var(--accent-green)' }}>ACTIVE (Fail-closed)</span>
+                    <strong>{t('target_identity_guard')}</strong> <span style={{ color: 'var(--accent-green)' }}>{t('active_fail_closed')}</span>
                   </div>
                   <div>
-                    <strong>RealRepoApply Boundary:</strong> <span>Human Founder Authorization Required</span>
+                    <strong>{t('real_repo_boundary')}</strong> <span>{t('human_auth_req_val')}</span>
+                  </div>
+                  <hr style={{ border: 'none', borderTop: '1px solid var(--border-subtle)', margin: '8px 0' }} />
+                  <div>
+                    <strong>{t('global_model_label')}</strong>
+                    <div style={{ marginTop: '8px' }}>
+                      <select
+                        data-testid="settings-default-model-selector"
+                        value={selectedModel}
+                        onChange={(e) => updateModelConfig({ default_model: e.target.value })}
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: '8px',
+                          border: '1px solid var(--border-subtle)',
+                          background: 'var(--bg-canvas, #f8fafc)',
+                          minWidth: '260px',
+                        }}
+                      >
+                        <option value="">{t('model_auto')}</option>
+                        {availableModels.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label} ({m.id})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <strong>{t('per_role_overrides')}</strong>
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+                        gap: '10px',
+                        marginTop: '10px',
+                      }}
+                    >
+                      {(['ceo', 'product', 'research', 'ux', 'marketing', 'developer', 'qa'] as const).map(
+                        (role) => (
+                          <label
+                            key={role}
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '4px',
+                              fontSize: '13px',
+                            }}
+                          >
+                            <span style={{ fontWeight: 600, textTransform: 'uppercase' }}>{role}</span>
+                            <select
+                              data-testid={`role-model-selector-${role}`}
+                              value={roleModels[role] || ''}
+                              onChange={(e) =>
+                                updateModelConfig({
+                                  role_models: { [role]: e.target.value },
+                                })
+                              }
+                              style={{
+                                padding: '6px 8px',
+                                borderRadius: '6px',
+                                border: '1px solid var(--border-subtle)',
+                                background: 'var(--bg-canvas, #f8fafc)',
+                              }}
+                            >
+                              <option value="">{t('inherit_global')}</option>
+                              {availableModels.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.label}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        )
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -499,6 +590,7 @@ export default function App() {
         onClose={() => setIsNewObjectiveModalOpen(false)}
         projects={repositoryProjects}
         activeProject={activeProject}
+        enabledRoles={enabledRoles}
         onSubmit={async (data) => {
           const res = await createObjective(data)
           setActiveNavTab('floor')

@@ -1,5 +1,6 @@
 import React from 'react'
 import type { RepositoryProject } from '../types/company'
+import { useI18n } from '../i18n'
 
 interface GitRepoViewProps {
   projects: RepositoryProject[]
@@ -12,6 +13,7 @@ export const GitRepoView: React.FC<GitRepoViewProps> = ({
   activeProject,
   onSelectProject,
 }) => {
+  const { t } = useI18n()
   const current = activeProject || projects[0]
   const verification = current?.verification
 
@@ -19,9 +21,9 @@ export const GitRepoView: React.FC<GitRepoViewProps> = ({
     <div className="git-repo-view-container" data-testid="git-repo-view">
       <div className="view-header-strip">
         <div>
-          <h2 className="view-main-title">Git & Registered Repositories</h2>
+          <h2 className="view-main-title">{t('git_title')}</h2>
           <p className="view-sub-title">
-            Authoritative repository boundaries, live Git fingerprints, and mutation containment policies.
+            {t('git_sub')}
           </p>
         </div>
       </div>
@@ -30,11 +32,9 @@ export const GitRepoView: React.FC<GitRepoViewProps> = ({
       <div className="git-safety-notice-banner" data-testid="git-safety-banner">
         <div className="notice-icon">🛡️</div>
         <div>
-          <div className="notice-title">FOUNDER GIT SAFETY GUARANTEE</div>
+          <div className="notice-title">{t('git_safety_title')}</div>
           <div className="notice-text">
-            No automatic <code>git add</code>, <code>git commit</code>, or <code>git push</code> operations
-            are executed by autonomous workers. All repository mutations require explicit Founder
-            authorization and are applied transactionally with rollback safeguards.
+            {t('git_safety_desc')}
           </div>
         </div>
       </div>
@@ -43,7 +43,7 @@ export const GitRepoView: React.FC<GitRepoViewProps> = ({
         <div className="repo-details-card">
           <div className="card-top-row">
             <div>
-              <span className="card-badge">REGISTERED TARGET REPOSITORY</span>
+              <span className="card-badge">{t('registered_target_repo')}</span>
               <h3 className="repo-name-heading">{current.name}</h3>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -65,7 +65,7 @@ export const GitRepoView: React.FC<GitRepoViewProps> = ({
                   verification?.is_valid ? 'guard-pass' : 'guard-fail'
                 }`}
               >
-                ● {verification?.is_valid ? 'IDENTITY GUARD: PASS' : 'VERIFICATION FAILED'}
+                ● {verification?.is_valid ? t('identity_guard_pass') : t('verification_failed')}
               </span>
             </div>
           </div>
@@ -111,10 +111,10 @@ export const GitRepoView: React.FC<GitRepoViewProps> = ({
 
           {/* Access & Mutation Policy */}
           <div className="policy-section">
-            <h4 className="policy-title">REPOSITORY ACCESS & CONTAINMENT POLICY</h4>
+            <h4 className="policy-title">{t('policy_title')}</h4>
             <div className="policy-columns">
               <div className="policy-col">
-                <span className="col-header read">READ ALLOWED:</span>
+                <span className="col-header read">{t('read_allowed')}</span>
                 <ul className="policy-list">
                   {(current.policy?.read_allowed || ['backend/**', 'frontend/**', 'tests/**', 'docs/**']).map(
                     (p) => (
@@ -125,7 +125,7 @@ export const GitRepoView: React.FC<GitRepoViewProps> = ({
               </div>
 
               <div className="policy-col">
-                <span className="col-header write">MUTATION ALLOWED:</span>
+                <span className="col-header write">{t('mutation_allowed')}</span>
                 <ul className="policy-list">
                   {(current.policy?.mutation_allowed || ['backend/**', 'tests/**']).map((p) => (
                     <li key={p}><code>{p}</code></li>
@@ -134,7 +134,7 @@ export const GitRepoView: React.FC<GitRepoViewProps> = ({
               </div>
 
               <div className="policy-col">
-                <span className="col-header deny">DENIED PATHS (STRICT):</span>
+                <span className="col-header deny">{t('denied_paths')}</span>
                 <ul className="policy-list">
                   {(current.policy?.denied || ['.git', '.git/**', '.env*', '*.key', '*.secret']).map(
                     (p) => (

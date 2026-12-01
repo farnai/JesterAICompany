@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { humanizeEvent } from './presentation'
 import type { CompanyRun, Step20CReceipt } from '../types/company'
+import { useI18n } from '../i18n'
 
 interface OperationalContextPanelProps {
   run: CompanyRun | null
@@ -24,6 +25,7 @@ export const OperationalContextPanel: React.FC<OperationalContextPanelProps> = (
   const [activeTab, setActiveTab] = useState<PanelTab>('activity')
   const [internalCollapsed, setInternalCollapsed] = useState<boolean>(false)
   const [expandedFileIndex, setExpandedFileIndex] = useState<number | null>(0)
+  const { t } = useI18n()
 
   const isPanelCollapsed = isCollapsed !== undefined ? isCollapsed : internalCollapsed
   const handleToggle = onToggleCollapse || (() => setInternalCollapsed(!internalCollapsed))
@@ -157,7 +159,7 @@ export const OperationalContextPanel: React.FC<OperationalContextPanelProps> = (
           >
             <span className="rail-tab-icon">⚡</span>
             <span className="rail-tab-badge">{events.length > 0 ? events.length : 16}</span>
-            <span className="rail-tab-text">Activity</span>
+            <span className="rail-tab-text">{t('tab_activity')}</span>
           </button>
 
           <button
@@ -172,7 +174,7 @@ export const OperationalContextPanel: React.FC<OperationalContextPanelProps> = (
           >
             <span className="rail-tab-icon">📦</span>
             <span className="rail-tab-badge">{artifacts.length > 0 ? artifacts.length : 7}</span>
-            <span className="rail-tab-text">Artifacts</span>
+            <span className="rail-tab-text">{t('tab_artifacts')}</span>
           </button>
 
           <button
@@ -191,7 +193,7 @@ export const OperationalContextPanel: React.FC<OperationalContextPanelProps> = (
                 {run.qa_verdict}
               </span>
             )}
-            <span className="rail-tab-text">QA</span>
+            <span className="rail-tab-text">{t('tab_qa')}</span>
           </button>
 
           <button
@@ -210,7 +212,7 @@ export const OperationalContextPanel: React.FC<OperationalContextPanelProps> = (
                 {diffState.slice(0, 3)}
               </span>
             )}
-            <span className="rail-tab-text">Diff</span>
+            <span className="rail-tab-text">{t('tab_diff')}</span>
           </button>
 
           <button
@@ -224,7 +226,7 @@ export const OperationalContextPanel: React.FC<OperationalContextPanelProps> = (
             type="button"
           >
             <span className="rail-tab-icon">ℹ️</span>
-            <span className="rail-tab-text">Details</span>
+            <span className="rail-tab-text">{t('tab_details')}</span>
           </button>
         </div>
       </aside>

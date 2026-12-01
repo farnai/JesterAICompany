@@ -54,7 +54,12 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    service = CompanyService(output_dir=args.output_dir, repo_root=REPO_ROOT)
+    service = CompanyService(
+        output_dir=args.output_dir,
+        repo_root=REPO_ROOT,
+        is_production=True,
+        lean_mode=True,
+    )
     run_control_center(host=args.host, port=args.port, service=service, open_browser=args.open)
     return 0
 

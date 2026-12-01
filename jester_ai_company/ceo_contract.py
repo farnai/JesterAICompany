@@ -487,6 +487,20 @@ def parse_and_validate_ceo_plan(
         if sel_direct or sel_cat in ("BUG_FIX", "SECURITY_SENSITIVE"):
             allow_direct_developer = True
 
+    constraints_lower = " ".join(str(c).lower() for c in (getattr(objective, "constraints", None) or []))
+    if any(
+        phrase in constraints_lower
+        for phrase in (
+            "select only developer",
+            "select only the developer",
+            "only developer role",
+            "do not involve product, ux",
+            "do not involve product, research, ux",
+            "მხოლოდ დეველოპერ",
+        )
+    ):
+        allow_direct_developer = True
+
     if getattr(objective, "required_roles", None):
         req_norm = [str(r).lower() for r in objective.required_roles]
         if "product" in req_norm or "ux" in req_norm:
@@ -1270,7 +1284,12 @@ def evaluate_team_selection_heuristically(
 
     Handles English and Georgian objectives, repo evidence, and investigation findings.
     """
-    full_text = f"{objective.title} {objective.description} " + " ".join(objective.acceptance_criteria)
+    full_text = (
+        f"{objective.title} {objective.description} "
+        + " ".join(objective.acceptance_criteria)
+        + " "
+        + " ".join(getattr(objective, "constraints", None) or [])
+    )
     if investigation_findings:
         full_text += " " + " ".join(investigation_findings)
     if founder_clarifications:
@@ -1279,10 +1298,23 @@ def evaluate_team_selection_heuristically(
 
     text_lower = full_text.lower()
     is_georgian = bool(re.search(r"[\u10A0-\u10FF]", full_text))
+    constraints_text_lower = " ".join(str(c).lower() for c in (getattr(objective, "constraints", None) or []))
+
+    # 0a. Explicit Founder text constraints mandating developer-only / research+product-only
+    inferred_req_roles: Optional[List[str]] = None
+    if not getattr(objective, "required_roles", None):
+        if any(
+            p in constraints_text_lower
+            for p in ("select only developer", "select only the developer", "only developer role", "მხოლოდ დეველოპერ")
+        ):
+            inferred_req_roles = ["developer"]
+        elif "select only research and product" in constraints_text_lower:
+            inferred_req_roles = ["research", "product"]
 
     # 0. Structured Founder-Mandated Specialist Roles (HIGHEST STRATEGIC AUTHORITY)
-    if getattr(objective, "required_roles", None):
-        req_roles = [str(r).strip().lower() for r in objective.required_roles if str(r).strip()]
+    effective_required_roles = getattr(objective, "required_roles", None) or inferred_req_roles
+    if effective_required_roles:
+        req_roles = [str(r).strip().lower() for r in effective_required_roles if str(r).strip()]
         has_prod = "product" in req_roles
         has_ux = "ux" in req_roles
         has_dev = "developer" in req_roles

@@ -1,5 +1,6 @@
 import React from 'react'
 import type { CompanyRun, RepositoryProject, Task } from '../types/company'
+import { useI18n, type TranslationKey } from '../i18n'
 
 interface ObjectiveHeaderProps {
   run: CompanyRun | null
@@ -9,16 +10,16 @@ interface ObjectiveHeaderProps {
   onCancelRun?: (runId: string) => Promise<any> | void
 }
 
-const LIFECYCLE_PHASES = [
-  { id: 'objective', label: 'Objective', stepNum: 1 },
-  { id: 'planning', label: 'Planning', stepNum: 2 },
-  { id: 'specialists', label: 'Specialists', stepNum: 3 },
-  { id: 'development', label: 'Development', stepNum: 4 },
-  { id: 'qa', label: 'QA', stepNum: 5 },
-  { id: 'approval', label: 'Approval', stepNum: 9 }, // matching mockup's numbered badge
-  { id: 'apply', label: 'Apply', stepNum: 7 },
-  { id: 'verify', label: 'Verify', stepNum: 8 },
-  { id: 'completed', label: 'Complete', stepNum: 9 },
+const LIFECYCLE_PHASES: { id: string; key: TranslationKey; stepNum: number }[] = [
+  { id: 'objective', key: 'phase_objective', stepNum: 1 },
+  { id: 'planning', key: 'phase_planning', stepNum: 2 },
+  { id: 'specialists', key: 'phase_specialists', stepNum: 3 },
+  { id: 'development', key: 'phase_development', stepNum: 4 },
+  { id: 'qa', key: 'phase_qa', stepNum: 5 },
+  { id: 'approval', key: 'phase_approval', stepNum: 6 },
+  { id: 'apply', key: 'phase_apply', stepNum: 7 },
+  { id: 'verify', key: 'phase_verify', stepNum: 8 },
+  { id: 'completed', key: 'phase_completed', stepNum: 9 },
 ]
 
 export const ObjectiveHeader: React.FC<ObjectiveHeaderProps> = ({
@@ -28,9 +29,15 @@ export const ObjectiveHeader: React.FC<ObjectiveHeaderProps> = ({
   onOpenApproval,
   onCancelRun,
 }) => {
+  const { lang, t } = useI18n()
   const objective = run?.objective
   const title =
-    objective?.title || (run ? (run.objective?.title || 'Untitled Objective') : (activeTask ? `Active Task: ${activeTask.title}` : 'No Active Objective'))
+    objective?.title ||
+    (run
+      ? run.objective?.title || t('untitled_objective')
+      : activeTask
+      ? `${t('phase_objective')}: ${activeTask.title}`
+      : t('no_active_objective'))
   const objectiveId =
     objective?.id?.toUpperCase() ||
     activeTask?.id?.toUpperCase() ||
@@ -38,11 +45,11 @@ export const ObjectiveHeader: React.FC<ObjectiveHeaderProps> = ({
 
   // Description / summary from constraints or objective
   const rawDesc =
-    (objective?.constraints && objective.constraints.length > 0)
+    objective?.constraints && objective.constraints.length > 0
       ? objective.constraints.join(' · ')
       : objective?.description ||
         run?.selection_reasoning ||
-        (run ? 'No description provided.' : 'Submit an objective or select a project to begin execution.')
+        (run ? t('no_description') : t('submit_objective_hint'))
   const description = rawDesc.length > 300 ? rawDesc.slice(0, 297) + '...' : rawDesc
 
   // Determine current active lifecycle phase index from REAL backend state
@@ -99,23 +106,23 @@ export const ObjectiveHeader: React.FC<ObjectiveHeaderProps> = ({
     isDone: boolean,
     isCurrent: boolean
   ): string => {
-    if (isDone) return 'Completed'
+    if (isDone) return t('sub_completed')
     if (!isCurrent) return ''
-    if (phaseId === 'approval') return 'Waiting'
-    if (run?.state === 'CREATED') return 'Ready'
-    if (run?.state === 'PLAN_READY') return 'Plan Ready'
-    if (run?.state === 'FAILED') return 'Failed'
-    if (run?.state === 'BLOCKED') return 'Blocked'
-    if (run?.state === 'CANCELLED') return 'Cancelled'
-    if (run?.state === 'INTERRUPTED') return 'Interrupted'
+    if (phaseId === 'approval') return t('sub_waiting')
+    if (run?.state === 'CREATED') return t('sub_ready')
+    if (run?.state === 'PLAN_READY') return t('sub_plan_ready')
+    if (run?.state === 'FAILED') return t('sub_failed')
+    if (run?.state === 'BLOCKED') return t('sub_blocked')
+    if (run?.state === 'CANCELLED') return t('sub_cancelled')
+    if (run?.state === 'INTERRUPTED') return t('sub_interrupted')
     if (run?.state === 'RUNNING') {
-      return isLive ? 'Working' : 'Restored'
+      return isLive ? t('sub_working') : t('sub_restored')
     }
-    return isLive ? 'Working' : 'Saved'
+    return isLive ? t('sub_working') : t('sub_saved')
   }
 
   const startedDateStr = run?.created_at
-    ? new Date(run.created_at).toLocaleDateString('en-US', {
+    ? new Date(run.created_at).toLocaleDateString(lang === 'ka' ? 'ka-GE' : 'en-US', {
         month: 'short',
         day: 'numeric',
         year: 'numeric',
@@ -180,16 +187,16 @@ export const ObjectiveHeader: React.FC<ObjectiveHeaderProps> = ({
                   marginRight: '10px',
                 }}
               >
-                Cancel Run
+                {t('cancel_run')}
               </button>
             )}
           <div className="elapsed-timer-block">
             <div className="elapsed-time-row">
               <span className="timer-icon">⏱</span>
-              <span className="elapsed-label">Elapsed</span>
+              <span className="elapsed-label">{t('elapsed')}</span>
               <strong className="elapsed-value">{durationStr}</strong>
             </div>
-            <span className="started-subtext">Started {startedDateStr}</span>
+            <span className="started-subtext">{t('started_label')} {startedDateStr}</span>
           </div>
         </div>
       </div>
@@ -242,7 +249,7 @@ export const ObjectiveHeader: React.FC<ObjectiveHeaderProps> = ({
                   )}
                 </div>
                 <div className="stepper-label-group">
-                  <span className="phase-name">{phase.label}</span>
+                  <span className="phase-name">{t(phase.key)}</span>
                   <span className="phase-substatus">
                     {getPhaseSubstatus(phase.id, isDone, isCurrent)}
                   </span>
